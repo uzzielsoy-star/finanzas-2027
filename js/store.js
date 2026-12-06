@@ -13,6 +13,9 @@ function cleanCat(c) {
     nombre: String(c.nombre ?? '').trim(),
     metaMensual: round2(Math.max(0, Number(c.metaMensual) || 0)),
     metaSemanal: round2(Math.max(0, Number(c.metaSemanal) || 0)),
+    // En gustos: metaMensual/metaSemanal son de "el" y estas de "ella" (cada quien su tope).
+    metaMensualElla: round2(Math.max(0, Number(c.metaMensualElla) || 0)),
+    metaSemanalElla: round2(Math.max(0, Number(c.metaSemanalElla) || 0)),
   };
   out.grupo = c.grupo === 'personal' || c.grupo === 'casa' ? c.grupo : norm(out.nombre).includes('gusto') ? 'personal' : 'casa';
   if (!out.nombre) throw new Error('La categoría necesita nombre');
@@ -168,7 +171,7 @@ async function firebaseStore() {
 // ---------------------------------------------------------------- Demo
 function demoStore() {
   const K_TX = 'gp_demo_tx', K_CAT = 'gp_demo_cat', K_CIE = 'gp_demo_cie', K_CTA = 'gp_demo_cta', K_MOV = 'gp_demo_mov', K_REC = 'gp_demo_rec', K_MET = 'gp_demo_met', K_DEU = 'gp_demo_deu';
-  const DEMO_VER = '6'; // si cambian los datos de ejemplo, se vuelven a generar
+  const DEMO_VER = '8'; // si cambian los datos de ejemplo, se vuelven a generar
   try {
     if (localStorage.getItem('gp_demo_ver') !== DEMO_VER) {
       [K_TX, K_CAT, K_CIE, K_CTA, K_MOV, K_REC, K_MET, K_DEU].forEach((k) => localStorage.removeItem(k));
@@ -176,7 +179,7 @@ function demoStore() {
     }
   } catch {}
   const load = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
-  let txs = load(K_TX), cats = load(K_CAT), cies = load(K_CIE) || [], ctas = load(K_CTA), movs = load(K_MOV) || [], recs = load(K_REC) || [], metas = load(K_MET) || [], deus = load(K_DEU) || [];
+  let txs = load(K_TX), cats = load(K_CAT), cies = load(K_CIE) || [], ctas = load(K_CTA), movs = load(K_MOV) || [], recs = load(K_REC) || [], metas = load(K_MET) || [], deus = load(K_DEU) || seedDeudas();
   if (!cats || !txs) seed();
   const txL = new Set(), catL = new Set(), cieL = new Set(), ctaL = new Set(), movL = new Set(), recL = new Set(), metL = new Set(), deuL = new Set();
   const save = () => {
@@ -189,10 +192,10 @@ function demoStore() {
     let id = 0;
     const mk = (nombre, metaMensual, metaSemanal = 0) => ({ id: 'c' + (++id), nombre, metaMensual, metaSemanal, orden: id });
     cats = [mk('Súper', 6000, 1500), mk('Comida fuera', 2500, 600), mk('Transporte', 1500), mk('Servicios', 2200),
-      mk('Gustos', 1200, 300), mk('Salud', 800), mk('Ahorro emergencias', 3000), mk('Ahorro viaje', 2000)];
+      { ...mk('Gustos', 1200, 300), grupo: 'personal', metaMensualElla: 1500 }, { ...mk('Ropa', 600), grupo: 'personal', metaMensualElla: 800 }, mk('Salud', 800), mk('Ahorro emergencias', 3000), mk('Ahorro viaje', 2000)];
     const conceptos = { 'Súper': ['Walmart', 'Soriana', 'Mercado', 'Costco'], 'Comida fuera': ['Tacos', 'Café', 'Pizza', 'Sushi'],
       'Transporte': ['Gasolina', 'Uber', 'Metro'], 'Servicios': ['Luz', 'Internet', 'Agua', 'Celular'],
-      'Gustos': ['Cine', 'Netflix', 'Botana'], 'Salud': ['Farmacia', 'Consulta'],
+      'Gustos': ['Cine', 'Videojuego', 'Botana', 'Libro'], 'Ropa': ['Tenis', 'Playera', 'Vestido'], 'Salud': ['Farmacia', 'Consulta'],
       'Ahorro emergencias': ['Depósito'], 'Ahorro viaje': ['Depósito'] };
     let r = 7; const rnd = () => ((r = (r * 9301 + 49297) % 233280) / 233280);
     txs = [];
@@ -200,9 +203,10 @@ function demoStore() {
       const fecha = toISO(addDays(new Date(), -d));
       const n = rnd() < 0.35 ? 0 : 1 + Math.floor(rnd() * 2);
       for (let i = 0; i < n; i++) {
-        const c = cats[Math.floor(rnd() * 6)];
+        const c = cats[Math.floor(rnd() * 7)];
         const cs = conceptos[c.nombre];
-        txs.push({ id: newTxId(), fecha, categoria: c.nombre, concepto: cs[Math.floor(rnd() * cs.length)], cantidad: round2(50 + rnd() * c.metaMensual / 6), notas: '' });
+        txs.push({ id: newTxId(), fecha, categoria: c.nombre, concepto: cs[Math.floor(rnd() * cs.length)], cantidad: round2(50 + rnd() * c.metaMensual / 6), notas: '',
+          ...(c.grupo === 'personal' ? { persona: rnd() < 0.5 ? 'el' : 'ella' } : {}) });
       }
       if (fecha.endsWith('-01') || fecha.endsWith('-15')) {
         txs.push({ id: newTxId(), fecha, categoria: 'Ahorro emergencias', concepto: 'Depósito', cantidad: 1500, notas: 'Quincena' });
@@ -308,7 +312,7 @@ function demoStore() {
     },
     resetDemo() {
       seed(); cies = [];
-      ({ cuentas: ctas, movs, recs, metas } = seedCuentas(txs)); deus = [];
+      ({ cuentas: ctas, movs, recs, metas } = seedCuentas(txs)); deus = seedDeudas();
       emit();
     },
   };
@@ -328,7 +332,8 @@ function seedCuentas(txs) {
     mk('a4', 'BBVA Azul', 'credito', 'el', -5200, '#0891b2', { limite: 45000, diaCorte: 15, diaPago: 5, pagoCorte: 0 }),
     mk('a5', 'Liverpool', 'credito', 'ella', -1850, '#db2777', { limite: 18000, diaCorte: 25, diaPago: 15, pagoCorte: 0 }),
     mk('a6', 'Ahorro mutuo (Cajita Nu)', 'ahorro', 'ambos', 38000, '#d97706', { tasas: [{ desde: ini, tasa: 9.5 }] }),
-    mk('a7', 'Ahorro personal', 'ahorro', 'el', 14500, '#475569', { tasas: [] }),
+    mk('a7', 'Ahorro personal Uzziel', 'ahorro', 'el', 14500, '#475569', { tasas: [] }),
+    mk('a8', 'Ahorro personal Jacque', 'ahorro', 'ella', 9800, '#be185d', { tasas: [] }),
   ];
   // Con qué se pagó cada gasto
   let r = 11; const rnd = () => ((r = (r * 9301 + 49297) % 233280) / 233280);
@@ -397,4 +402,15 @@ function seedCuentas(txs) {
     { id: 'meta2', nombre: 'Viaje', objetivo: 30000, cuentaId: 'a7', fecha: '' },
   ];
   return { cuentas, movs, recs, metas };
+}
+
+// Ejemplos de "entre ustedes" para el modo demo: el mes pasado y este.
+function seedDeudas() {
+  const h = new Date(), f = (dm, d) => toISO(new Date(h.getFullYear(), h.getMonth() + dm, d));
+  return [
+    { id: 'dd1', tipo: 'deuda', deudor: 'ella', monto: 450, concepto: 'Cena con amigos', fecha: f(-1, 8), parte: 'mitad', txId: '' },
+    { id: 'dd2', tipo: 'deuda', deudor: 'el', monto: 320, concepto: 'Regalo para mamá', fecha: f(-1, 15), parte: 'todo', txId: '' },
+    { id: 'dd3', tipo: 'deuda', deudor: 'ella', monto: 600, concepto: 'Boletos del cine y palomitas', fecha: f(-1, 22), parte: 'todo', txId: '' },
+    { id: 'dd4', tipo: 'pago', deudor: 'ella', monto: 400, concepto: 'Le pasé una parte', fecha: f(-1, 28), parte: '', txId: '' },
+  ];
 }

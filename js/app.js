@@ -60,7 +60,7 @@ const allowed = (email) => isDemo || !ALLOWED_EMAILS?.length || ALLOWED_EMAILS.s
 const sum = (arr, f = (x) => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
 const byDateDesc = (a, b) => b.fecha.localeCompare(a.fecha) || String(b.id).localeCompare(String(a.id));
 const weeklyGoal = (c) => (c.metaSemanal > 0 ? c.metaSemanal : (c.metaMensual > 0 ? U.round2(c.metaMensual * 12 / 52) : 0));
-const goalFor = (c) => (S.mode === 'mes' ? Number(c.metaMensual) || 0 : weeklyGoal(c));
+const goalFor = (c, g = 'casa') => (S.mode === 'mes' ? metaMes(c, g) : metaSem(c, g));
 const pct = (real, goal) => (goal > 0 ? Math.min(100, (real / goal) * 100) : real > 0 ? 100 : 0);
 
 function toast(msg, kind = '') {
@@ -223,12 +223,266 @@ function saldar() {
   openDeudaForm(null, { tipo: 'pago', deudor: r.deudor, monto: Math.abs(r.n), concepto: 'Saldamos cuentas' });
 }
 
+// ---- Resumen animado del mes, con Moni (la carterita de la app). Todo se calcula aquí, sin IA ni servicios externos.
+const MONI_BOCA = {
+  feliz: '<path d="M44 66q16 14 32 0" stroke="#1e1b4b" stroke-width="4" fill="none" stroke-linecap="round"/>',
+  fiesta: '<path d="M42 62q18 22 36 0z" fill="#1e1b4b"/><path d="M50 70q10 6 20 0" fill="#f472b6"/>',
+  orgullosa: '<path d="M46 66q14 10 28 0" stroke="#1e1b4b" stroke-width="4" fill="none" stroke-linecap="round"/>',
+  preocupada: '<path d="M46 72q14 -10 28 0" stroke="#1e1b4b" stroke-width="4" fill="none" stroke-linecap="round"/>',
+  pensando: '<path d="M50 70h20" stroke="#1e1b4b" stroke-width="4" stroke-linecap="round"/>',
+};
+function moniSVG(mood = 'feliz') {
+  const extra = {
+    fiesta: '<path d="M44 18 60 -14 76 18z" fill="#f59e0b"/><circle cx="60" cy="-16" r="6" fill="#ec4899"/><path d="M50 10h20M54 2h12" stroke="#fff" stroke-width="3"/>',
+    preocupada: '<path d="M100 34q6 10 0 14q-6 -4 0 -14z" fill="#38bdf8" class="gota"/><path d="M34 34l14 4M86 34l-14 4" stroke="#1e1b4b" stroke-width="3.5" stroke-linecap="round"/>',
+    orgullosa: '<path d="M8 20l4 8 8 4-8 4-4 8-4-8-8-4 8-4z" fill="#facc15" class="brillo"/><path d="M112 6l3 6 6 3-6 3-3 6-3-6-6-3 6-3z" fill="#facc15" class="brillo b2"/>',
+    pensando: '<circle cx="112" cy="8" r="5" fill="#c7d2fe"/><circle cx="122" cy="-6" r="8" fill="#c7d2fe"/>',
+    feliz: '',
+  }[mood] || '';
+  return `<svg class="moni m-${mood}" viewBox="-14 -30 148 150" aria-hidden="true">
+    <g class="moni-cuerpo">${extra}
+      <circle cx="78" cy="10" r="20" fill="#fde68a"/><text x="78" y="18" text-anchor="middle" font-size="22" font-weight="800" fill="#b45309" font-family="system-ui">$</text>
+      <rect x="8" y="16" width="104" height="80" rx="20" fill="#4f46e5" stroke="#fff" stroke-width="3.5"/>
+      <rect x="8" y="16" width="104" height="18" rx="9" fill="#6366f1"/>
+      <rect x="84" y="48" width="34" height="24" rx="11" fill="#3730a3"/><circle cx="96" cy="60" r="5" fill="#fde68a"/>
+      <g class="ojos"><ellipse cx="42" cy="50" rx="9" ry="10" fill="#fff"/><ellipse cx="72" cy="50" rx="9" ry="10" fill="#fff"/>
+        <circle cx="44" cy="52" r="4.5" fill="#1e1b4b"/><circle cx="74" cy="52" r="4.5" fill="#1e1b4b"/></g>
+      <circle cx="32" cy="66" r="6" fill="#f9a8d4" opacity=".8"/><circle cx="84" cy="66" r="6" fill="#f9a8d4" opacity=".8"/>
+      ${MONI_BOCA[mood] || MONI_BOCA.feliz}
+      <path d="M30 96v12M86 96v12" stroke="#3730a3" stroke-width="7" stroke-linecap="round"/>
+    </g></svg>`;
+}
+
+// Junta los números del mes (y del anterior para comparar), sin depender del año que esté abierto.
+function recapCargar(key) {
+  const [y, m] = key.split('-').map(Number);
+  const pk = monthKey(new Date(y, m - 2, 1));
+  const desde = `${pk}-01`, hasta = U.toISO(new Date(y, m, 0));
+  return new Promise((res, rej) => {
+    let un = null, listo = false;
+    un = store.watchRange(desde, hasta, (txs) => { if (listo) return; listo = true; setTimeout(() => un?.(), 0); res(txs.filter((t) => !isAhorro(t.categoria))); }, (e) => { if (!listo) { listo = true; rej(e); } });
+  });
+}
+function recapCalc(key, txsAll) {
+  const [y, m] = key.split('-').map(Number);
+  const pk = monthKey(new Date(y, m - 2, 1));
+  const mes = U.MESES[m - 1].toLowerCase(), mesPrev = U.MESES[(m + 10) % 12].toLowerCase();
+  const tx = txsAll.filter((t) => t.fecha.startsWith(key + '-')), prev = txsAll.filter((t) => t.fecha.startsWith(pk + '-'));
+  const porCat = (arr) => { const mp = new Map(); arr.forEach((t) => mp.set(t.categoria, (mp.get(t.categoria) || 0) + t.cantidad)); return mp; };
+  const cat = porCat(tx), catPrev = porCat(prev);
+  const meta = (n) => { const c = S.cats.find((x) => norm(x.nombre) === norm(n)); return c ? (grupoDe(c) === 'casa' ? metaMes(c) : metaMes(c, 'personal') + metaMes(c, 'personal_ella')) : 0; };
+  const cats = [...cat].map(([n, v]) => ({ n, v: U.round2(v), meta: meta(n), prev: U.round2(catPrev.get(n) || 0) })).sort((a, b) => b.v - a.v);
+  const grupo = (g) => {
+    const gastado = U.round2(sum(tx.filter((t) => grupoTx(t) === g), (t) => t.cantidad)), presupuesto = monthBudget(g);
+    return { g, gastado, presupuesto, resultado: U.round2(presupuesto - gastado) };
+  };
+  const grupos = GKEYS.map(grupo).filter((x) => x.gastado || x.presupuesto);
+  const total = U.round2(sum(tx, (t) => t.cantidad)), totalPrev = U.round2(sum(prev, (t) => t.cantidad));
+  const metaTot = U.round2(sum(grupos, (x) => x.presupuesto));
+  const enMes = (f) => f?.startsWith(key + '-');
+  const ingreso = U.round2(sum(S.movs.filter((x) => x.tipo === 'ingreso' && enMes(x.fecha)), (x) => x.monto));
+  const alAhorro = U.round2(sum(S.movs.filter((x) => x.tipo === 'transferencia' && enMes(x.fecha) && ctaById(x.aId)?.tipo === 'ahorro'), (x) => x.monto)
+    - sum(S.movs.filter((x) => x.tipo === 'transferencia' && enMes(x.fecha) && ctaById(x.deId)?.tipo === 'ahorro' && ctaById(x.aId)?.tipo !== 'ahorro'), (x) => x.monto));
+  const pagosTarjeta = S.movs.filter((x) => x.tipo === 'transferencia' && enMes(x.fecha) && ctaById(x.aId)?.tipo === 'credito').length;
+  let rend = 0;
+  if (ctaReady()) efectos().rend.forEach((r) => { rend += r.porMes.get(key) || 0; });
+  rend = U.round2(rend);
+  const sobrante = U.round2(sum(grupos, (x) => x.resultado));
+  return { key, mes, mesPrev, y, m, tx, cats, grupos, total, totalPrev, metaTot, ingreso, alAhorro, rend, sobrante, pagosTarjeta, nMov: tx.length,
+    diaTop: (() => { const d = new Map(); tx.forEach((t) => d.set(t.fecha, (d.get(t.fecha) || 0) + t.cantidad)); return [...d].sort((a, b) => b[1] - a[1])[0]; })() };
+}
+// Recomendaciones por reglas: de lo más importante a lo más ligero; se muestran 3.
+function recapConsejos(R) {
+  const out = [];
+  const pasadas = R.cats.filter((c) => c.meta > 0 && c.v > c.meta).sort((a, b) => (b.v - b.meta) - (a.v - a.meta));
+  pasadas.slice(0, 2).forEach((c) => out.push({ i: '🎯', t: `${c.n} se pasó ${money(c.v - c.meta)} de su meta. Prueben un tope de ${money(U.round2(c.meta * 12 / 52))} por semana y revísenlo en Inicio › Semana.` }));
+  const subio = R.cats.filter((c) => c.prev > 0 && c.v - c.prev > 300 && c.v / c.prev > 1.3 && !pasadas.includes(c)).sort((a, b) => (b.v - b.prev) - (a.v - a.prev))[0];
+  if (subio) out.push({ i: '📈', t: `${subio.n} subió ${Math.round((subio.v / subio.prev - 1) * 100)}% contra ${R.mesPrev}. ¿Fue algo de una vez o se está volviendo costumbre?` });
+  const casa = R.grupos.find((x) => x.g === 'casa');
+  if (casa && casa.resultado > 0) out.push({ i: '🐷', t: `Sobraron ${money(casa.resultado)} de la casa. Al cerrar el mes, mándenlos al ahorro mutuo antes de que se «pierdan».` });
+  if (casa && casa.resultado < 0) out.push({ i: '🧯', t: `A la casa le faltaron ${money(-casa.resultado)}. Si pasa dos meses seguidos, quizá la meta está baja: revísenla en Ajustes.` });
+  R.grupos.filter((x) => x.g !== 'casa' && x.resultado < 0).forEach((x) => out.push({ i: '🎁', t: `Los gustos de ${PN(GRUPOS[x.g].p)} se pasaron ${money(-x.resultado)}. Ese extra sale de su ahorro personal, no del mutuo.` }));
+  const dr = deudasResumen();
+  if (dr.n) out.push({ i: '🤝', t: `${dr.txt} ${money(Math.abs(dr.n))}. Salden antes de empezar el mes y arrancan en ceros.` });
+  const bajo = R.cats.filter((c) => c.prev > 0 && c.prev - c.v > 300 && c.v / c.prev < .75)[0];
+  if (bajo) out.push({ i: '👏', t: `En ${bajo.n} gastaron ${money(bajo.prev - bajo.v)} menos que en ${R.mesPrev}. ¡Así se hace!` });
+  S.metas.forEach((mt) => {
+    if (!mt.fecha) return; const c = ctaById(mt.cuentaId); if (!c) return;
+    const dias = U.diasEntre(U.todayISO(), mt.fecha); if (dias <= 0) return;
+    const falta = mt.objetivo - Math.max(0, saldoDe(c, efectos())); if (falta <= 0) return;
+    out.push({ i: '✈️', t: `Para «${mt.nombre}» les falta ${money(falta)}: unos ${money(falta / Math.max(1, dias / 30.44))} al mes para llegar a tiempo.` });
+  });
+  if (R.rend > 0) out.push({ i: '💸', t: `Sus ahorros ganaron ${money(R.rend)} solitos. Mientras más dejen ahí, más crece.` });
+  if (!out.length) out.push({ i: '✨', t: 'Mes tranquilo. Sigan registrando todo: entre más datos, mejores consejos les doy.' });
+  return out.slice(0, 3);
+}
+function recapSlides(R) {
+  const pct0 = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+  const dif = R.totalPrev ? U.round2(R.total - R.totalPrev) : null;
+  const bien = R.metaTot ? R.total <= R.metaTot : true;
+  const casa = R.grupos.find((x) => x.g === 'casa');
+  const nombres = `${persona('el')} y ${persona('ella')}`;
+  const cnt = (v) => `<b class="rc-num" data-count="${v}">${money(0)}</b>`;
+  const barra = (v, meta, cls = '') => `<span class="rc-bar"><i class="${cls}" style="--w:${Math.min(100, meta ? (v / meta) * 100 : 100)}%"></i></span>`;
+  const top = R.cats.slice(0, 4), maxV = top[0]?.v || 1;
+  const consejos = recapConsejos(R);
+  const pendCierre = GKEYS.some((g) => R.grupos.some((x) => x.g === g) && !S.cierres.has(cierreId(R.key, g)));
+  const ahorroTot = U.round2(Math.max(0, R.alAhorro) + R.rend);
+  // Entre ustedes: quién pagó por quién en el mes y cómo quedan hoy.
+  let entre = null;
+  if (S.deudas.length) {
+    const enMes = S.deudas.filter((d) => d.fecha.startsWith(R.key + '-'));
+    const pagoPor = (p) => U.round2(sum(enMes.filter((d) => d.tipo === 'deuda' && d.deudor === otra(p)), (d) => d.monto));
+    const pagos = U.round2(sum(enMes.filter((d) => d.tipo === 'pago'), (d) => d.monto));
+    const dr = deudasResumen();
+    const card = (p) => `<div class="rc-quien"><span class="rc-av">${esc(persona(p)[0])}</span><span>${esc(persona(p))} pagó por ${esc(persona(otra(p)))}</span><b>${money(pagoPor(p))}</b></div>`;
+    entre = { c: '#be185d', mood: dr.n ? 'pensando' : 'fiesta', confeti: !dr.n && enMes.length > 0,
+      di: dr.n ? 'Cuentas claras, amor largo 💕' : '¡Están a mano! 💕',
+      h: `<p class="rc-lbl">Entre ustedes en ${R.mes}</p>${card('el')}${card('ella')}
+        ${pagos ? `<p class="rc-sub">Y se pagaron ${money(pagos)} entre ustedes.</p>` : ''}
+        <div class="rc-saldo">${dr.n ? `<span>Hoy ${esc(dr.txt)}</span>${cnt(Math.abs(dr.n))}<button class="btn rc-btn" data-r="saldar">Saldar ahora</button>` : '<span>No se deben nada 🎉</span>'}</div>` };
+  }
+  return [
+    { c: '#312e81', mood: 'feliz', di: `¡Hola, ${nombres}!`, h: `<p class="rc-big">Les cuento cómo les fue en <b>${R.mes}</b></p><p class="rc-sub">${R.nMov} movimientos registrados · toca para avanzar</p>` },
+    { c: bien ? '#059669' : '#dc2626', mood: bien ? 'orgullosa' : 'preocupada', di: bien ? '¡Nada mal, eh!' : 'Uy… se nos fue un poquito la mano',
+      h: `<p class="rc-lbl">En total gastaron</p>${cnt(R.total)}
+        ${R.metaTot ? `<p class="rc-sub">${bien ? `${pct0(R.total, R.metaTot)}% de su meta de ${money(R.metaTot)}` : `${money(R.total - R.metaTot)} arriba de su meta de ${money(R.metaTot)}`}</p>` : ''}
+        ${dif != null ? `<p class="rc-chip ${dif > 0 ? 'up' : 'down'}">${dif > 0 ? '▲' : '▼'} ${money(Math.abs(dif))} ${dif > 0 ? 'más' : 'menos'} que en ${R.mesPrev}</p>` : ''}` },
+    { c: '#0891b2', mood: R.grupos.every((x) => x.resultado >= 0) ? 'feliz' : 'pensando', di: 'Así quedó cada bolsa',
+      h: R.grupos.map((x) => `<div class="rc-grp"><div class="rc-row"><span>${GRUPOS[x.g].nombre}</span><b>${money(x.gastado)}</b></div>${barra(x.gastado, x.presupuesto, x.resultado < 0 ? 'bad' : '')}
+        <p class="rc-sub">${x.resultado >= 0 ? `Sobraron <b>${money(x.resultado)}</b>` : `Faltaron <b>${money(-x.resultado)}</b>`} de ${money(x.presupuesto)}</p></div>`).join('') },
+    { c: '#7c3aed', mood: 'pensando', di: top.length ? `Lo que más se llevó fue ${top[0].n}` : 'Casi no hubo gastos',
+      h: top.map((c) => `<div class="rc-cat"><div class="rc-row"><span>${esc(c.n)}${c.meta && c.v > c.meta ? ' <em class="rc-tag">se pasó</em>' : ''}</span><b>${money(c.v)}</b></div>${barra(c.v, maxV, c.meta && c.v > c.meta ? 'bad' : '')}</div>`).join('')
+        + (R.diaTop ? `<p class="rc-sub">El día más caro fue el ${U.fmtShort(R.diaTop[0])}: ${money(R.diaTop[1])}</p>` : '') },
+    { c: '#db2777', mood: ahorroTot > 0 || R.sobrante > 0 ? 'fiesta' : 'pensando', confeti: ahorroTot > 0 || R.sobrante > 0,
+      di: ahorroTot > 0 ? '¡Su alcancía creció!' : R.sobrante > 0 ? '¡Les sobró dinero!' : 'Este mes no hubo ahorro',
+      h: `${ahorroTot > 0 ? `<p class="rc-lbl">Ahorraron</p>${cnt(ahorroTot)}` : R.sobrante > 0 ? `<p class="rc-lbl">Les sobró</p>${cnt(R.sobrante)}` : `<p class="rc-big">El próximo mes lo intentamos 💪</p>`}
+        <div class="rc-mini">${R.ingreso ? `<span>Entró<b>${money(R.ingreso)}</b></span>` : ''}${R.alAhorro > 0 ? `<span>Al ahorro<b>${money(R.alAhorro)}</b></span>` : ''}${R.rend > 0 ? `<span>Rendimientos<b>+${money(R.rend)}</b></span>` : ''}${R.pagosTarjeta ? `<span>Pagos de tarjeta<b>${R.pagosTarjeta}</b></span>` : ''}</div>
+        ${R.sobrante > 0 && pendCierre ? `<p class="rc-sub">Aún pueden mandar ${money(R.sobrante)} al ahorro al cerrar el mes.</p>` : ''}` },
+    ...(entre ? [entre] : []),
+    { c: '#d97706', mood: 'orgullosa', di: 'Mis consejos para el próximo mes',
+      h: consejos.map((x, i) => `<div class="rc-tip" style="--d:${i * 0.18 + 0.25}s"><span>${x.i}</span><p>${esc(x.t)}</p></div>`).join('') },
+    { c: '#312e81', mood: 'fiesta', di: '¡Eso es todo!', end: true,
+      h: `<p class="rc-big">Nos vemos el próximo mes 👋</p>${pendCierre ? `<button class="btn rc-btn" data-r="cierre">Cerrar ${R.mes} ahora</button>` : '<p class="rc-sub">El mes ya está cerrado ✔</p>'}<button class="btn rc-btn ghost" data-r="fin">Terminar</button>` },
+  ];
+}
+// Sonido sintetizado en el momento (Web Audio): sin archivos ni servicios. Se puede silenciar y se recuerda.
+const SND = { ctx: null, on: pref('recapSonido', true), timer: null, paso: 0, prox: 0 };
+function sndCtx() {
+  if (!SND.ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null;
+    SND.ctx = new AC(); SND.out = SND.ctx.createGain(); SND.out.gain.value = .55; SND.out.connect(SND.ctx.destination);
+  }
+  if (SND.ctx.state === 'suspended') SND.ctx.resume().catch(() => {});
+  return SND.ctx;
+}
+function tono(f, t, dur, tipo = 'sine', vol = .2, dest = SND.out) {
+  const c = SND.ctx, o = c.createOscillator(), g = c.createGain();
+  o.type = tipo; o.frequency.setValueAtTime(f, t);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .012); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + .05);
+  return o;
+}
+function sfx(n) {
+  if (!SND.on) return; const c = sndCtx(); if (!c || c.state !== 'running') return; const t = c.currentTime;
+  if (n === 'pop') { tono(620, t, .09, 'triangle', .22); tono(930, t + .045, .1, 'triangle', .16); }
+  else if (n === 'tick') tono(1500 + Math.random() * 300, t, .035, 'square', .025);
+  else if (n === 'coin') { tono(988, t, .08, 'square', .07); tono(1319, t + .07, .28, 'square', .07); }
+  else if (n === 'tada') { [523, 659, 784, 1047].forEach((f, i) => tono(f, t + i * .08, .25, 'triangle', .18)); [523, 659, 784].forEach((f) => tono(f, t + .36, .7, 'sine', .1)); }
+  else if (n === 'uy') { const o = tono(440, t, .55, 'triangle', .2); o.frequency.exponentialRampToValueAtTime(220, t + .5); }
+  else if (n === 'hmm') { tono(330, t, .14, 'sine', .15); tono(392, t + .16, .2, 'sine', .15); }
+}
+// Musiquita alegre en bucle: bajo + arpegio (Do · Sol · La m · Fa), volumen bajito.
+const MUSICA = [[262, 330, 392], [247, 294, 392], [220, 262, 330], [175, 220, 262]];
+function musica(on) {
+  clearInterval(SND.timer); SND.timer = null;
+  if (SND.mg) { const g = SND.mg; try { g.gain.setTargetAtTime(0.0001, SND.ctx.currentTime, .15); } catch {} setTimeout(() => g.disconnect(), 600); SND.mg = null; }
+  if (!on || !SND.on) return; const c = sndCtx(); if (!c || c.state !== 'running') return;
+  SND.mg = c.createGain(); SND.mg.gain.value = 0.0001; SND.mg.gain.setTargetAtTime(.55, c.currentTime, .4); SND.mg.connect(SND.out);
+  const negra = 60 / 112 / 2; SND.prox = c.currentTime + .1; SND.paso = 0;
+  SND.timer = setInterval(() => {
+    while (SND.prox < c.currentTime + .25 && SND.mg) {
+      const acorde = MUSICA[Math.floor(SND.paso / 8) % 4], k = SND.paso % 8, t = SND.prox;
+      if (k === 0 || k === 4) tono(acorde[0] / 2, t, negra * 3, 'triangle', .09, SND.mg);
+      tono(acorde[[0, 1, 2, 1, 0, 1, 2, 1][k]] * 2, t, negra * .9, 'sine', .045, SND.mg);
+      if (k === 6 && Math.floor(SND.paso / 8) % 2) tono(acorde[2] * 4, t, .12, 'triangle', .02, SND.mg);
+      SND.paso++; SND.prox += negra;
+    }
+  }, 80);
+}
+
+let recapEl = null;
+async function recap(key) {
+  if (recapEl) return;
+  for (let k = 0; k < 30 && !(S.movLoaded && S.cierresLoaded && S.cats.length); k++) await new Promise((r) => setTimeout(r, 100));
+  let txs;
+  try { txs = await recapCargar(key); } catch (e) { return fail(e); }
+  if (recapEl) return;
+  const R = recapCalc(key, txs);
+  if (!R.tx.length) return toast(`No hay gastos registrados en ${R.mes}`);
+  setPref('recapVisto', key);
+  const slides = recapSlides(R);
+  recapEl = document.createElement('div');
+  recapEl.className = 'recap'; recapEl.setAttribute('role', 'dialog'); recapEl.setAttribute('aria-label', `Resumen de ${R.mes}`);
+  document.body.appendChild(recapEl);
+  let i = 0;
+  const pintar = () => {
+    const s = slides[i];
+    recapEl.style.setProperty('--rc', s.c);
+    recapEl.innerHTML = `<div class="rc-bars">${slides.map((_, k) => `<i class="${k < i ? 'done' : k === i ? 'on' : ''}"></i>`).join('')}</div>
+      <button class="rc-x" data-r="fin" aria-label="Cerrar">✕</button><button class="rc-snd" data-r="snd" aria-label="Sonido">${SND.on ? '🔊' : '🔇'}</button>
+      <div class="rc-slide" data-i="${i}">
+        <div class="rc-moni">${moniSVG(s.mood)}<div class="rc-dice">${esc(s.di)}</div></div>
+        <div class="rc-body">${s.h}</div>
+      </div>
+      ${s.end ? '' : '<div class="rc-hint">Toca para seguir ›</div>'}`;
+    recapEl.querySelectorAll('[data-count]').forEach((el) => {
+      const v = +el.dataset.count, t0 = performance.now(), dur = 1100;
+      let ult = 0;
+      const step = (t) => { const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3); el.textContent = money(U.round2(v * e));
+        if (t - ult > 75 && k < 1) { ult = t; sfx('tick'); } if (k >= 1) sfx('coin'); if (k < 1 && el.isConnected) requestAnimationFrame(step); };
+      setTimeout(() => requestAnimationFrame(step), 350);
+    });
+    if (s.confeti) setTimeout(() => { confeti(); sfx('tada'); }, 700);
+    else setTimeout(() => sfx(s.mood === 'preocupada' ? 'uy' : s.mood === 'pensando' ? 'hmm' : 'pop'), 150);
+  };
+  let sonando = false;
+  const arrancarSonido = () => { if (sonando || !SND.on) return; const c = sndCtx(); if (!c) return; const go = () => { if (recapEl && !sonando && c.state === 'running') { sonando = true; musica(true); } }; go(); if (!sonando) c.resume?.().then(go).catch(() => {}); };
+  const cerrar = () => { musica(false); recapEl?.classList.add('out'); const el = recapEl; recapEl = null; setTimeout(() => el?.remove(), 260); };
+  recapEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-r]');
+    if (b) {
+      if (b.dataset.r === 'fin') return cerrar();
+      if (b.dataset.r === 'snd') { SND.on = !SND.on; setPref('recapSonido', SND.on); b.textContent = SND.on ? '🔊' : '🔇'; if (SND.on) { sonando = false; arrancarSonido(); } else { musica(false); sonando = false; } return; }
+      if (b.dataset.r === 'saldar') { cerrar(); return setTimeout(saldar, 300); }
+      if (b.dataset.r === 'cierre') { cerrar(); const g = GKEYS.find((x) => R.grupos.some((y) => y.g === x) && !S.cierres.has(cierreId(R.key, x))); return setTimeout(() => cierreAccion(R.key, g), 300); }
+      return;
+    }
+    arrancarSonido();
+    if (slides[i].end) return;
+    const atras = e.clientX < innerWidth * 0.3;
+    i = Math.max(0, Math.min(slides.length - 1, i + (atras ? -1 : 1)));
+    pintar();
+  });
+  pintar();
+  arrancarSonido(); // si se abrió con un toque, ya suena; si salió solo, empieza con el primer toque
+  requestAnimationFrame(() => recapEl?.classList.add('in'));
+}
+// Los primeros 10 días del mes sale solo una vez (si el mes pasado tiene gastos y ya vieron el tutorial).
+function recapAuto() {
+  const hoy = new Date();
+  if (hoy.getDate() > 10 || !S.user || !pref('tutoVisto', false) || tutoEl || recapEl) return;
+  const key = monthKey(new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1));
+  if (pref('recapVisto', '') === key) return;
+  setTimeout(() => { if (pref('recapVisto', '') !== key && !tutoEl && !recapEl && !sheetOpen) recap(key); }, 1400);
+}
+
 // ---- Tutorial: se abre solo la primera vez en cada dispositivo y se puede repetir desde Ajustes.
 const TUTO = [
   { e: '👋', c: '#4f46e5', t: 'Bienvenidos', p: 'Esta app es para llevar los gastos de la casa y los gustos personales, ver cuánto sobra y cuidar sus ahorros. Son 8 pantallas rápidas; pueden saltarlas cuando quieran.' },
   { e: '➕', c: '#16a34a', t: 'Registrar en un toque', p: 'El botón + de abajo registra un **gasto**, un **ingreso** o una **transferencia** (arriba eliges cuál). Cada quien ve solo sus cuentas y las compartidas; en transferencias salen todas.', n: 'Tip: el teclado trae «Listo» para cerrarlo y ver el resto del formulario.' },
   { e: '🤝', c: '#0d9488', t: '¿Pagaste algo por el otro?', p: 'Al registrar un gasto, en **¿Lo pagaste por…?** elige **La mitad** o **Todo**, y queda anotado lo que se deben. En Cuentas › **Entre ustedes** ven el saldo y con **Saldar** quedan a mano.' },
-  { e: '📊', c: '#0891b2', t: 'Inicio: cómo van', p: 'Cambia entre **Mes · Semana · Año** y compara lo gastado con la meta. Hay dos bolsas: **Gastos de la casa** (contra el ahorro mutuo) y **Gustos personales** (contra el ahorro personal). Toca una categoría para ver sus movimientos.' },
+  { e: '📊', c: '#0891b2', t: 'Inicio: cómo van', p: 'Cambia entre **Mes · Semana · Año** y compara lo gastado con la meta. Hay tres bolsas: **Gastos de la casa** (contra el ahorro mutuo) y los **Gustos de cada quien**, con su propia meta y su propio ahorro. Toca una categoría para ver sus movimientos.' },
   { e: '🔔', c: '#d97706', t: 'Pendientes', p: 'Una sola tarjeta reúne lo que requiere atención: **pagos de tarjeta**, **fijos por confirmar** y el **cierre del mes**. Tócala para abrirla y resuélvelo con un botón.' },
   { e: '🎉', c: '#ec4899', t: 'Cierre de mes', p: 'Al terminar el mes, lo que **sobró** se manda al ahorro y lo que **faltó** se toma de él. Al registrarlo, o al pagar una tarjeta, ¡sale confeti!' },
   { e: '💳', c: '#7c3aed', t: 'Cuentas', p: 'Ahí están sus **cuentas, tarjetas y ahorros** con saldo al día, fechas de corte y pago, **rendimientos** (como la Cajita Nu), **metas de ahorro**, los **ingresos y gastos fijos** y **lo que se deben entre ustedes**. Toca un grupo para abrirlo y usa Todos · Uzziel · Jacque para filtrar.' },
@@ -254,7 +508,7 @@ function tuto(i = 0) {
     const b = e.target.closest('[data-t]'); if (!b) return;
     const k = b.dataset.t;
     if (k === 'next') tuto(i + 1); else if (k === 'prev') tuto(i - 1);
-    else { setPref('tutoVisto', true); tutoEl.classList.remove('in'); const el = tutoEl; tutoEl = null; setTimeout(() => el.remove(), 250); if (k === 'end') confeti(); }
+    else { setPref('tutoVisto', true); tutoEl.classList.remove('in'); const el = tutoEl; tutoEl = null; setTimeout(() => el.remove(), 250); if (k === 'end') confeti(); setTimeout(recapAuto, 600); }
   });
 }
 const tutoPrimeraVez = () => { if (!pref('tutoVisto', false) && S.user && !tutoEl) setTimeout(() => { if (!pref('tutoVisto', false) && S.user && !tutoEl) tuto(0); }, 900); };
@@ -313,16 +567,16 @@ function barClass(real, goal, ahorro) {
   return p > 1 ? 'bad' : p > 0.85 ? 'warn' : 'good';
 }
 
-function catRow(c, real) {
-  const goal = goalFor(c), ah = isAhorro(c.nombre);
+function catRow(c, real, g = 'casa') {
+  const goal = goalFor(c, g), ah = isAhorro(c.nombre);
   let sub;
   if (ah) sub = goal > 0 ? (real >= goal ? `Meta cumplida${real > goal ? ` · +${money(real - goal)}` : ''}` : `Faltan ${money(goal - real)}`) : 'Sin meta';
   else sub = goal > 0 ? (real <= goal ? `Quedan ${money(goal - real)}` : `Excedido ${money(real - goal)}`) : 'Sin meta';
   const subCls = ah ? (goal > 0 && real >= goal ? 'good' : '') : (goal > 0 && real > goal ? 'bad' : '');
-  return `<button class="cat-row" data-act="cat" data-v="${esc(c.nombre)}">
+  return `<button class="cat-row" data-act="cat" data-v="${esc(c.nombre)}" data-g="${g}">
     <div class="cat-top"><span class="cat-name">${esc(c.nombre)}</span><span class="cat-amt">${money(real)}<small> / ${money(goal)}</small></span></div>
     <div class="bar"><i class="${barClass(real, goal, ah)}" style="width:${pct(real, goal)}%"></i></div>
-    <div class="cat-sub ${subCls}">${sub}${S.mode === 'semana' && !c.metaSemanal && c.metaMensual ? ' · meta aprox.' : ''}</div>
+    <div class="cat-sub ${subCls}">${sub}${S.mode === 'semana' && !(g === 'personal_ella' ? c.metaSemanalElla : c.metaSemanal) && metaMes(c, g) ? ' · meta aprox.' : ''}</div>
   </button>`;
 }
 
@@ -353,19 +607,35 @@ function render() {
 }
 
 // ---- Dos bolsas: gastos de la casa (cierran contra el ahorro mutuo) y gustos personales (contra el ahorro personal)
+const PN = (k) => PERSONAS?.[k] || { el: 'Él', ella: 'Ella' }[k];
 const GRUPOS = {
   casa: { nombre: 'Gastos de la casa', corto: 'Casa', sobra: '→ Pásenlo al ahorro mutuo', falta: '← Tómenlo del ahorro mutuo',
     btnSobra: 'Ya lo pasamos al ahorro mutuo', btnFalta: 'Ya lo tomamos del ahorro mutuo', bal: 'Ahorro mutuo' },
-  personal: { nombre: 'Gustos personales', corto: 'Gustos', sobra: '→ Va a tu ahorro personal', falta: '← Sale de tu ahorro personal',
-    btnSobra: 'Ya lo pasé a mi ahorro', btnFalta: 'Ya lo tomé de mi ahorro', bal: 'Ahorro personal' },
+  personal: { nombre: `Gustos de ${PN('el')}`, corto: `Gustos ${PN('el')}`, sobra: '→ Va a su ahorro personal', falta: '← Sale de su ahorro personal',
+    btnSobra: 'Ya lo pasé a mi ahorro', btnFalta: 'Ya lo tomé de mi ahorro', bal: `Ahorro de ${PN('el')}`, p: 'el' },
+  personal_ella: { nombre: `Gustos de ${PN('ella')}`, corto: `Gustos ${PN('ella')}`, sobra: '→ Va a su ahorro personal', falta: '← Sale de su ahorro personal',
+    btnSobra: 'Ya lo pasé a mi ahorro', btnFalta: 'Ya lo tomé de mi ahorro', bal: `Ahorro de ${PN('ella')}`, p: 'ella' },
 };
-const GKEYS = ['casa', 'personal'];
+// Bolsas del mes: la casa y los gustos de cada quien (mismas categorías, cada uno con su meta y su ahorro).
+const GKEYS = ['casa', 'personal', 'personal_ella'];
+// Tipos de categoría: de la casa o de gustos.
+const CGRUPOS = ['casa', 'personal'], CGNOMBRE = { casa: 'Gastos de la casa', personal: 'Gustos (cada quien)' };
 const grupoDe = (c) => (c?.grupo === 'personal' || c?.grupo === 'casa' ? c.grupo : norm(c?.nombre).includes('gusto') ? 'personal' : 'casa');
-function grupoTx(t) { const c = S.cats.find((x) => norm(x.nombre) === norm(t.categoria)); return grupoDe(c || { nombre: t.categoria }); }
-const cierreId = (key, g) => (g === 'casa' ? key : `${key}_personal`);
+const catGrupo = (g) => (g === 'casa' ? 'casa' : 'personal');
+// Un gusto es de quien lo registró; los de antes (sin persona) son de "el".
+function grupoTx(t) {
+  const c = S.cats.find((x) => norm(x.nombre) === norm(t.categoria));
+  return grupoDe(c || { nombre: t.categoria }) === 'casa' ? 'casa' : t.persona === 'ella' ? 'personal_ella' : 'personal';
+}
+const cierreId = (key, g) => (g === 'casa' ? key : `${key}_${g}`);
+const metaMes = (c, g = 'casa') => Number(g === 'personal_ella' ? c.metaMensualElla : c.metaMensual) || 0;
+const metaSem = (c, g = 'casa') => {
+  const s = Number(g === 'personal_ella' ? c.metaSemanalElla : c.metaSemanal) || 0, m = metaMes(c, g);
+  return s > 0 ? s : m > 0 ? U.round2(m * 12 / 52) : 0;
+};
 
 function monthKey(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
-const monthBudget = (g) => U.round2(sum(S.cats.filter((c) => !g || grupoDe(c) === g), (c) => c.metaMensual));
+const monthBudget = (g) => (g ? U.round2(sum(S.cats.filter((c) => grupoDe(c) === catGrupo(g)), (c) => metaMes(c, g))) : U.round2(sum(GKEYS, (k) => monthBudget(k))));
 function monthResult(key, g) {
   const gastado = U.round2(sum(S.txs.filter((t) => t.fecha.startsWith(key + '-') && grupoTx(t) === g), (t) => t.cantidad));
   const presupuesto = monthBudget(g);
@@ -390,10 +660,12 @@ function cierreHTML(key, g) {
 
 function groupBlock(g, r, real, isCurrent, isPast) {
   const G = GRUPOS[g];
-  const cats = catList().filter((c) => grupoDe(c) === g && (c.configured || real.get(norm(c.nombre))));
+  const cats0 = catList().filter((c) => grupoDe(c) === catGrupo(g) && (c.configured || real.get(norm(c.nombre))));
+  // En los gustos de cada quien solo salen las categorías con meta o con gasto de esa persona.
+  const cats = g === 'casa' ? cats0 : cats0.filter((c) => metaMes(c, g) > 0 || real.get(norm(c.nombre)));
   if (!cats.length) return '';
   const gR = U.round2(sum(cats, (c) => real.get(norm(c.nombre)) || 0));
-  const gM = U.round2(sum(cats, (c) => goalFor(c)));
+  const gM = U.round2(sum(cats, (c) => goalFor(c, g)));
   const rest = U.round2(gM - gR);
   let msg;
   if (isPast) msg = rest >= 0 ? `Sobraron <b>${money(rest)}</b>` : `Se pasaron <b>${money(-rest)}</b> de la meta`;
@@ -408,9 +680,9 @@ function groupBlock(g, r, real, isCurrent, isPast) {
   const una = cats.length === 1;
   // Con varias, las categorías van ocultas: se tocan en la tarjeta para desplegarlas.
   const kOpen = 'ini-' + g, abierto = S.open.has(kOpen);
-  const pasadas = una ? 0 : cats.filter((c) => { const m = goalFor(c), v = real.get(norm(c.nombre)) || 0; return m > 0 && v > m; }).length;
+  const pasadas = una ? 0 : cats.filter((c) => { const m = goalFor(c, g), v = real.get(norm(c.nombre)) || 0; return m > 0 && v > m; }).length;
   return `<section class="group">
-    <div class="card hero tap" ${una ? `data-act="cat" data-v="${esc(cats[0].nombre)}"` : `data-act="grp" data-v="${kOpen}" aria-expanded="${abierto}"`}>
+    <div class="card hero tap" ${una ? `data-act="cat" data-v="${esc(cats[0].nombre)}" data-g="${g}"` : `data-act="grp" data-v="${kOpen}" aria-expanded="${abierto}"`}>
       <div class="card-k">${G.nombre}${una && norm(cats[0].nombre) !== norm(G.nombre) ? ` · ${esc(cats[0].nombre)}` : ''}</div>
       <div class="hero-row"><span class="card-v">${money(gR)}</span><span class="card-s">de ${money(gM)}</span></div>
       <div class="bar big"><i class="${barClass(gR, gM, false)}" style="width:${pct(gR, gM)}%"></i></div>
@@ -419,7 +691,7 @@ function groupBlock(g, r, real, isCurrent, isPast) {
         : `<div class="hero-link">${abierto ? 'Ocultar categorías' : `Ver ${cats.length} categorías`}${pasadas ? ` <span class="pill bad">${pasadas} pasada${pasadas === 1 ? '' : 's'} de la meta</span>` : ''}<span class="chev ${abierto ? 'open' : ''}">›</span></div>`}
       ${S.mode === 'mes' && isPast ? cierreHTML(monthKey(S.anchor), g) : ''}
     </div>
-    ${una || !abierto ? '' : `<div class="cats" data-open="${kOpen}">${cats.map((c) => catRow(c, real.get(norm(c.nombre)) || 0)).join('')}</div>`}
+    ${una || !abierto ? '' : `<div class="cats" data-open="${kOpen}">${cats.map((c) => catRow(c, real.get(norm(c.nombre)) || 0, g)).join('')}</div>`}
   </section>`;
 }
 
@@ -445,16 +717,16 @@ function renderInicio() {
     return;
   }
   const txs = S.txs.filter((t) => inRange(t, r));
-  const real = new Map();
-  txs.forEach((t) => real.set(norm(t.categoria), (real.get(norm(t.categoria)) || 0) + t.cantidad));
+  const realG = Object.fromEntries(GKEYS.map((g) => [g, new Map()]));
+  txs.forEach((t) => { const m = realG[grupoTx(t)]; m.set(norm(t.categoria), (m.get(norm(t.categoria)) || 0) + t.cantidad); });
   let extra = '';
   if (S.mode === 'mes' && isPast) extra = resumenMesHTML(monthKey(S.anchor));
   else if (isCurrent && S.mode === 'mes' && new Date().getDate() <= 10) {
     const p = new Date(S.anchor.getFullYear(), S.anchor.getMonth() - 1, 1);
     if (p.getFullYear() === S.anchor.getFullYear() && S.txs.some((t) => t.fecha.startsWith(monthKey(p) + '-')))
-      extra = `<button class="row-link" data-act="prev"><span>Resumen de ${U.MESES[p.getMonth()].toLowerCase()}</span><span>Ver ›</span></button>`;
+      extra = `<button class="row-link recap-link" data-act="recap" data-v="${monthKey(p)}"><span>🎬 Resumen animado de ${U.MESES[p.getMonth()].toLowerCase()}</span><span>Ver ›</span></button>`;
   }
-  view.innerHTML = head + (isCurrent ? pendHTML() : '') + extra + GKEYS.map((g) => groupBlock(g, r, real, isCurrent, isPast)).join('') + `
+  view.innerHTML = head + (isCurrent ? pendHTML() : '') + extra + GKEYS.map((g) => groupBlock(g, r, realG[g], isCurrent, isPast)).join('') + `
     ${txs.length ? `<h3 class="sec">Últimos movimientos</h3><div class="txlist card-list">${[...txs].sort(byDateDesc).slice(0, 3).map((t) => txItem(t)).join('')}</div>
       <button class="link block" data-act="goto" data-v="historial">Ver todo el historial ›</button>` : ''}`;
 }
@@ -473,7 +745,7 @@ function resumenMesHTML(key) {
   const grupos = GKEYS.map((g) => ({ g, ...monthResult(key, g) })).filter((x) => x.presupuesto || x.gastado);
   const d = U.round2(gT - prevT);
   return `<section class="card resumen">
-    <div class="card-k">Resumen de ${U.MESES[m - 1].toLowerCase()}</div>
+    <div class="card-k">Resumen de ${U.MESES[m - 1].toLowerCase()}<button class="link rc-open" data-act="recap" data-v="${key}">🎬 Ver animado</button></div>
     <div class="res-grid">
       <div><span>Gastaron</span><b>${money(gT)}</b>${prevT ? `<em class="${d > 0 ? 'bad' : 'good'}">${d > 0 ? '▲' : '▼'} ${money(Math.abs(d))} vs. ${U.MESES[(m + 10) % 12].toLowerCase()}</em>` : ''}</div>
       <div><span>Entró</span><b class="good">${money(ing)}</b>${ing ? `<em>${ing >= gT ? `Quedaron ${money(ing - gT)}` : `Faltaron ${money(gT - ing)}`}</em>` : ''}</div>
@@ -496,10 +768,10 @@ function shiftPeriod(dir) {
   S.anchor = a; ensureYear(); render();
 }
 
-function openCatSheet(name) {
+function openCatSheet(name, g = '') {
   const r = periodRange();
-  const list = S.txs.filter((t) => inRange(t, r) && norm(t.categoria) === norm(name)).sort(byDateDesc);
-  openSheet(`<h2>${esc(name)}</h2>
+  const list = S.txs.filter((t) => inRange(t, r) && norm(t.categoria) === norm(name) && (!g || g === 'casa' || grupoTx(t) === g)).sort(byDateDesc);
+  openSheet(`<h2>${esc(name)}${g && g !== 'casa' ? ` · ${esc(PN(GRUPOS[g].p))}` : ''}</h2>
     <p class="muted">${r.label} · ${list.length} movimiento${list.length === 1 ? '' : 's'} · <b>${money(sum(list, (t) => t.cantidad))}</b></p>
     <div class="txlist">${list.map((t) => txItem(t)).join('') || '<p class="empty">Sin movimientos en este periodo</p>'}</div>
     <button class="btn primary block" data-act="addcat" data-v="${esc(name)}">+ Agregar en ${esc(name)}</button>`);
@@ -657,14 +929,15 @@ async function renderAnio() {
   const head = periodHead();
   if (!S.txLoaded) { view.innerHTML = head + loadingView(); return; }
   const txs = S.txs.filter((t) => t.fecha.startsWith(y + '-'));
-  const G = { casa: Array(12).fill(0), personal: Array(12).fill(0) };
+  const G = Object.fromEntries(GKEYS.map((g) => [g, Array(12).fill(0)]));
   txs.forEach((t) => { G[grupoTx(t)][+t.fecha.slice(5, 7) - 1] += t.cantidad; });
   const ing = Array(12).fill(0);
   S.movs.forEach((m) => { if (m.tipo === 'ingreso' && m.fecha.startsWith(y + '-')) ing[+m.fecha.slice(5, 7) - 1] += m.monto; });
-  const pres = { casa: monthBudget('casa'), personal: monthBudget('personal') };
+  const pres = Object.fromEntries(GKEYS.map((g) => [g, monthBudget(g)]));
+  const bolsas = GKEYS.filter((g) => g === 'casa' || pres[g] || G[g].some(Boolean));
   const today = U.todayISO();
   const lastM = y < now.getFullYear() ? 11 : y > now.getFullYear() ? -1 : now.getMonth();
-  const firstM = [...Array(12).keys()].find((i) => G.casa[i] || G.personal[i]) ?? -1;
+  const firstM = [...Array(12).keys()].find((i) => GKEYS.some((g) => G[g][i])) ?? -1;
   const key = (i) => `${y}-${String(i + 1).padStart(2, '0')}`;
   const closed = (i) => U.toISO(new Date(y, i + 1, 0)) < today;
   const meses = firstM < 0 ? [] : [...Array(lastM + 1).keys()].filter((i) => i >= firstM);
@@ -685,14 +958,14 @@ async function renderAnio() {
   };
   const rows = meses.map((i) => {
     const pend = closed(i) && GKEYS.some((g) => G[g][i] && !S.cierres.has(cierreId(key(i), g)));
-    return `<tr data-act="gotomonth" data-v="${i}"><td>${U.MESES[i].slice(0, 3)}${!closed(i) ? '<small>en curso</small>' : pend ? '<small class="warn">pendiente</small>' : ''}</td>${cell('casa', i)}${cell('personal', i)}</tr>`;
+    return `<tr data-act="gotomonth" data-v="${i}"><td>${U.MESES[i].slice(0, 3)}${!closed(i) ? '<small>en curso</small>' : pend ? '<small class="warn">pendiente</small>' : ''}</td>${bolsas.map((g) => cell(g, i)).join('')}</tr>`;
   }).join('');
 
   view.innerHTML = head + `
-    <section class="summary">${card('casa')}${card('personal')}</section>
+    <section class="summary">${bolsas.map(card).join('')}</section>
     <h3 class="sec">Mes a mes</h3>
     <p class="hint">Resultado = meta − gasto. Positivo va al ahorro; negativo sale del ahorro. ✓ = cierre hecho. Toca un mes para abrirlo.</p>
-    <div class="table-wrap"><table class="tbl tbl2"><thead><tr><th>Mes</th><th>Casa</th><th>Gustos</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="empty">Sin datos</td></tr>'}</tbody></table></div>
+    <div class="table-wrap"><table class="tbl tbl2"><thead><tr><th>Mes</th>${bolsas.map((g) => `<th>${g === 'casa' ? 'Casa' : esc(PN(GRUPOS[g].p))}</th>`).join('')}</tr></thead><tbody>${rows || `<tr><td colspan="${bolsas.length + 1}" class="empty">Sin datos</td></tr>`}</tbody></table></div>
     <h3 class="sec">Evolución mensual</h3>
     <div class="chart-box"><canvas id="chEvo"></canvas></div>
     <h3 class="sec">Gastos por categoría</h3>
@@ -713,15 +986,15 @@ async function renderAnio() {
       labels: U.MES_CORTO,
       datasets: [
         { type: 'bar', label: 'Casa', data: G.casa, backgroundColor: col('--accent'), borderRadius: 4 },
-        { type: 'bar', label: 'Gustos', data: G.personal, backgroundColor: '#f59e0b', borderRadius: 4 },
+        ...bolsas.filter((g) => g !== 'casa').map((g) => ({ type: 'bar', label: GRUPOS[g].corto, data: G[g], backgroundColor: g === 'personal' ? '#f59e0b' : '#ec4899', borderRadius: 4 })),
         ...(ing.some(Boolean) ? [{ type: 'line', label: 'Ingresos', data: ing, borderColor: col('--good'), backgroundColor: col('--good'), pointRadius: 3, borderWidth: 2, tension: 0.3 }] : []),
         ...(pres.casa ? [line('Meta casa', pres.casa, col('--accent'))] : []),
-        ...(pres.personal ? [line('Meta gustos', pres.personal, '#f59e0b')] : []),
+        ...bolsas.filter((g) => g !== 'casa' && pres[g]).map((g) => line(`Meta ${GRUPOS[g].corto.toLowerCase()}`, pres[g], g === 'personal' ? '#f59e0b' : '#ec4899')),
       ],
     },
     options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
       plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } }, tooltip: tip },
-      scales: { y: { beginAtZero: true, suggestedMax: Math.max(pres.casa, pres.personal) * 1.1, ticks: { callback: (v) => moneyShort(v) } }, x: { grid: { display: false } } } },
+      scales: { y: { beginAtZero: true, suggestedMax: Math.max(...Object.values(pres)) * 1.1, ticks: { callback: (v) => moneyShort(v) } }, x: { grid: { display: false } } } },
   }));
   const dTx = txs.filter((t) => dm < 0 || +t.fecha.slice(5, 7) === dm + 1);
   const byCat = new Map(); dTx.forEach((t) => byCat.set(t.categoria, (byCat.get(t.categoria) || 0) + t.cantidad));
@@ -743,11 +1016,14 @@ function renderAjustes() {
   view.innerHTML = `
     ${isDemo ? `<div class="notice">${PROTO ? '<b>Prototipo:</b> datos de ejemplo guardados solo en este navegador. Nada de esto toca su app real.' : '<b>Modo demo:</b> los datos se guardan solo en este navegador. Para usarla en serio, configura Firebase en <code>js/config.js</code> (ver README).'}</div>` : ''}
     <h3 class="sec">Categorías y metas</h3>
-    <p class="hint">Cada categoría es de la <b>casa</b> (cierra contra el ahorro mutuo) o de <b>gustos personales</b> (cierra contra el ahorro personal). Si no pones meta semanal, se calcula de la mensual (×12 ÷ 52).</p>
-    ${GKEYS.map((g) => { const cs = cats.filter((c) => grupoDe(c) === g); return `<div class="grp-h"><span>${GRUPOS[g].nombre}</span><b>${money(monthBudget(g))}/mes</b></div>
+    <p class="hint">Las de la <b>casa</b> cierran contra el ahorro mutuo. Los <b>gustos</b> son las mismas categorías para los dos, pero cada quien tiene su meta y cierra contra su propio ahorro. Si no pones meta semanal, se calcula de la mensual (×12 ÷ 52).</p>
+    ${CGRUPOS.map((g) => { const cs = cats.filter((c) => grupoDe(c) === g);
+      const tot = g === 'casa' ? money(monthBudget('casa')) : `${esc(PN('el'))} ${money(monthBudget('personal'))} · ${esc(PN('ella'))} ${money(monthBudget('personal_ella'))}`;
+      return `<div class="grp-h"><span>${CGNOMBRE[g]}</span><b>${tot}${g === 'casa' ? '/mes' : ''}</b></div>
     <div class="list">${cs.map((c) => `<button class="li" data-act="editcat" data-v="${esc(c.id)}">
         <span class="li-t"><i class="dot ${g}"></i>${esc(c.nombre)}</span>
-        <span class="li-s">${money(c.metaMensual)}/mes · ${money(weeklyGoal(c))}/sem${c.metaSemanal ? '' : ' (aprox.)'}</span></button>`).join('') || '<p class="empty">Sin categorías</p>'}</div>`; }).join('')}
+        <span class="li-s">${g === 'casa' ? `${money(c.metaMensual)}/mes · ${money(weeklyGoal(c))}/sem${c.metaSemanal ? '' : ' (aprox.)'}`
+          : `${esc(PN('el'))} ${money(metaMes(c, 'personal'))}/mes · ${esc(PN('ella'))} ${money(metaMes(c, 'personal_ella'))}/mes`}</span></button>`).join('') || '<p class="empty">Sin categorías</p>'}</div>`; }).join('')}
     <button class="btn block" data-act="newcat">+ Nueva categoría</button>
 
     <h3 class="sec">Datos</h3>
@@ -788,6 +1064,8 @@ function openTxForm(tx = null, presetCat = '', pre = {}) {
   const deuTx = editing ? S.deudas.find((d) => d.txId === tx.id) : null;
   const yoTx = deuTx ? otra(deuTx.deudor) : S.yo;
   let parte = deuTx?.parte || (deuTx ? 'todo' : '');
+  let perG = tx?.persona || pre.persona || S.yo || 'el';
+  const esGusto = (n) => grupoDe(S.cats.find((c) => norm(c.nombre) === norm(n)) || { nombre: n || '' }) === 'personal' && !!n;
   openSheet(`<h2>${editing ? 'Editar gasto' : pre.onCreate ? 'Confirmar gasto fijo' : 'Nuevo gasto'}</h2>
     ${nuevo ? kindSeg('gasto') : ''}
     <form id="txf" autocomplete="off" novalidate>
@@ -795,6 +1073,8 @@ function openTxForm(tx = null, presetCat = '', pre = {}) {
       <div class="field-label">Categoría</div>
       <div class="chips wrap" id="catChips">${cats.map((c) => `<button type="button" class="chip ${isAhorro(c.nombre) ? 'save' : ''} ${norm(c.nombre) === norm(sel) ? 'on' : ''}" data-cat="${esc(c.nombre)}">${esc(c.nombre)}</button>`).join('')
         || '<p class="hint">Primero crea categorías en Ajustes.</p>'}</div>
+      <div id="gustoBox"><div class="field-label sp">¿De quién es este gusto?</div>
+        <div class="seg full" id="gustoSeg">${['el', 'ella'].map((p) => `<button type="button" data-k="${p}" class="${p === perG ? 'on' : ''}">${esc(PN(p))}</button>`).join('')}</div></div>
       ${conCuentas ? `<div class="field-label sp">Pagado con</div>${ctaChips('payChips', selCta, { none: 'Sin cuenta', filter: pagables })}` : ''}
       <label class="field"><span>Concepto</span><input name="concepto" list="dlConceptos" value="${esc(tx?.concepto || pre.concepto || '')}" placeholder="Ej. Walmart, gasolina…"></label>
       <datalist id="dlConceptos">${conceptos.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
@@ -817,10 +1097,12 @@ function openTxForm(tx = null, presetCat = '', pre = {}) {
   if (nuevo) bindKind('gasto', () => f.cantidad.value);
   $('#catChips').addEventListener('click', (e) => {
     const b = e.target.closest('[data-cat]'); if (!b) return;
-    sel = b.dataset.cat; $('#txErr').textContent = '';
+    sel = b.dataset.cat; $('#txErr').textContent = ''; $('#gustoBox').hidden = !esGusto(sel);
     $('#catChips').querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === b));
   });
   bindChips($('#payChips'), (v) => { selCta = v; });
+  $('#gustoBox').hidden = !esGusto(sel);
+  bindSeg($('#gustoSeg'), 'k', (v) => { perG = v; });
   if (!editing) setTimeout(() => f.cantidad.focus(), 250);
   const parteTxt = () => {
     const h = $('#parteHint'); if (!h) return;
@@ -841,11 +1123,11 @@ function openTxForm(tx = null, presetCat = '', pre = {}) {
   f.addEventListener('submit', (e) => {
     e.preventDefault();
     let data;
-    try { data = U.cleanTx({ cantidad: f.cantidad.value, categoria: sel, concepto: f.concepto.value, fecha: f.fecha.value, notas: f.notas.value, ...(conCuentas ? { cuentaId: selCta } : {}) }); }
+    try { data = U.cleanTx({ cantidad: f.cantidad.value, categoria: sel, concepto: f.concepto.value, fecha: f.fecha.value, notas: f.notas.value, ...(conCuentas ? { cuentaId: selCta } : {}), ...(esGusto(sel) ? { persona: perG } : {}) }); }
     catch (err) { $('#txErr').textContent = err.message; return; }
     if (conCuentas && !editing) { try { localStorage.setItem('gp_last_cta', selCta); } catch {} }
     if (editing) {
-      const same = ['fecha', 'categoria', 'concepto', 'cantidad', 'notas', 'cuentaId'].every((k) => String(data[k] ?? '') === String(tx[k] ?? ''));
+      const same = ['fecha', 'categoria', 'concepto', 'cantidad', 'notas', 'cuentaId', 'persona'].every((k) => String(data[k] ?? '') === String(tx[k] ?? ''));
       const mismaParte = parte === (deuTx?.parte || (deuTx ? 'todo' : ''));
       closeSheet();
       if (same && mismaParte) return;
@@ -872,10 +1154,18 @@ function openCatForm(cat = null) {
     <form id="catf" autocomplete="off" novalidate>
       <label class="field"><span>Nombre</span><input name="nombre" value="${esc(cat?.nombre || '')}" placeholder="Ej. Súper, Gasolina"></label>
       <div class="field-label" style="margin-top:12px">Tipo</div>
-      <div class="seg full" id="grpSeg">${GKEYS.map((g) => `<button type="button" data-g="${g}" class="${grupoDe(cat || {}) === g ? 'on' : ''}">${GRUPOS[g].nombre}</button>`).join('')}</div>
+      <div class="seg full" id="grpSeg">${CGRUPOS.map((g) => `<button type="button" data-g="${g}" class="${grupoDe(cat || {}) === g ? 'on' : ''}">${CGNOMBRE[g]}</button>`).join('')}</div>
+      <div class="field-label sp" id="metaEl">Meta de ${esc(PN('el'))}</div>
       <div class="row2">
         <label class="field"><span>Meta mensual</span><input name="metaMensual" inputmode="decimal" value="${cat?.metaMensual || ''}" placeholder="0"></label>
         <label class="field"><span>Meta semanal</span><input name="metaSemanal" inputmode="decimal" value="${cat?.metaSemanal || ''}" placeholder="auto"></label>
+      </div>
+      <div id="metaElla">
+        <div class="field-label sp">Meta de ${esc(PN('ella'))}</div>
+        <div class="row2">
+          <label class="field"><span>Meta mensual</span><input name="metaMensualElla" inputmode="decimal" value="${cat?.metaMensualElla || ''}" placeholder="0"></label>
+          <label class="field"><span>Meta semanal</span><input name="metaSemanalElla" inputmode="decimal" value="${cat?.metaSemanalElla || ''}" placeholder="auto"></label>
+        </div>
       </div>
       <p class="form-err" id="catErr"></p>
       <div class="form-actions">
@@ -885,7 +1175,9 @@ function openCatForm(cat = null) {
     </form>`);
   const f = $('#catf');
   let grp = grupoDe(cat || {});
-  $('#grpSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-g]'); if (!b) return; grp = b.dataset.g; $('#grpSeg').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); });
+  const syncG = () => { $('#metaEl').hidden = grp === 'casa'; $('#metaElla').hidden = grp === 'casa'; };
+  $('#grpSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-g]'); if (!b) return; grp = b.dataset.g; $('#grpSeg').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); syncG(); });
+  syncG();
   if (!cat) setTimeout(() => f.nombre.focus(), 250);
 
   f.addEventListener('submit', async (e) => {
@@ -894,7 +1186,8 @@ function openCatForm(cat = null) {
     if (!nombre) { $('#catErr').textContent = 'Escribe un nombre'; return; }
     if (S.cats.some((c) => c.id !== cat?.id && norm(c.nombre) === norm(nombre))) { $('#catErr').textContent = 'Ya existe una categoría con ese nombre'; return; }
     if (isAhorro(nombre)) { $('#catErr').textContent = 'La app ahora es solo de gastos: usa un nombre sin la palabra “ahorro”'; return; }
-    const data = { id: cat?.id, nombre, grupo: grp, metaMensual: U.parseAmount(f.metaMensual.value), metaSemanal: U.parseAmount(f.metaSemanal.value) };
+    const data = { id: cat?.id, nombre, grupo: grp, metaMensual: U.parseAmount(f.metaMensual.value), metaSemanal: U.parseAmount(f.metaSemanal.value),
+      metaMensualElla: grp === 'casa' ? 0 : U.parseAmount(f.metaMensualElla.value), metaSemanalElla: grp === 'casa' ? 0 : U.parseAmount(f.metaSemanalElla.value) };
     closeSheet();
     try {
       if (cat && cat.nombre !== nombre) {
@@ -1487,9 +1780,11 @@ function openCtaHelp() {
 function openCierreSheet(key, g) {
   const { resultado } = monthResult(key, g), sobra = resultado >= 0, monto = Math.abs(resultado);
   const ahorros = ctasOrden().filter((c) => c.tipo === 'ahorro');
-  const ah = ahorros.find((c) => norm(c.nombre).includes(g === 'casa' ? 'mutuo' : 'personal'))
-    || ahorros.find((c) => (g === 'casa' ? c.titular === 'ambos' : c.titular !== 'ambos')) || ahorros[0];
-  const principal = (g === 'casa' && ctasOrden().find((c) => c.tipo === 'debito' && c.titular === 'ambos')) || primeraDebito();
+  const p = GRUPOS[g].p;
+  const ah = g === 'casa'
+    ? ahorros.find((c) => norm(c.nombre).includes('mutuo')) || ahorros.find((c) => c.titular === 'ambos') || ahorros[0]
+    : ahorros.find((c) => c.titular === p && norm(c.nombre).includes('personal')) || ahorros.find((c) => c.titular === p) || ahorros.find((c) => c.titular !== 'ambos') || ahorros[0];
+  const principal = (g === 'casa' ? ctasOrden().find((c) => c.tipo === 'debito' && c.titular === 'ambos') : primeraDebito(p)) || primeraDebito();
   let de = (sobra ? principal : ah)?.id || '', a = (sobra ? ah : principal)?.id || '';
   const txt = (sobra ? GRUPOS[g].sobra : GRUPOS[g].falta).replace(/^[→←] /, '');
   openSheet(`<h2>Cierre de ${monthLabel(key).toLowerCase()}</h2>
@@ -1732,7 +2027,7 @@ function handleAct(el) {
     case 'prev': S.anim = 'prev'; shiftPeriod(-1); break;
     case 'next': S.anim = true; shiftPeriod(1); break;
     case 'today': S.anchor = new Date(); S.graf.year = new Date().getFullYear(); ensureYear(); render(); break;
-    case 'cat': openCatSheet(v); break;
+    case 'cat': openCatSheet(v, el.dataset.g || ''); break;
     case 'addcat': openTxForm(null, v); break;
     case 'tx': { const t = S.txs.find((x) => x.id === v) || S.ctaTxs.find((x) => x.id === v); if (t) openTxForm(t); break; }
     case 'mov': { const m = S.movs.find((x) => x.id === v); if (m) openMovForm(m.tipo, {}, m); break; }
@@ -1757,6 +2052,7 @@ function handleAct(el) {
     case 'editmeta': { const m = S.metas.find((x) => x.id === v); if (m) openMetaForm(m); break; }
     case 'discreto': toggleDiscreto(); break;
     case 'tuto': tuto(0); break;
+    case 'recap': recap(v); break;
     case 'reload': location.reload(); break;
     case 'hardreload': (async () => {
       try { (await navigator.serviceWorker?.getRegistrations?.() || []).forEach((r) => r.unregister()); } catch {}
@@ -1855,6 +2151,7 @@ async function boot() {
     unsubMet?.(); unsubMet = store.watchMetas((ms) => { S.metas = ms; S.metaLoaded = true; render(); }, fail);
     unsubDeu?.(); unsubDeu = store.watchDeudas((ds) => { S.deudas = ds; render(); }, fail);
     S.year = null; ensureYear(); render();
+    recapAuto();
   });
 }
 boot();

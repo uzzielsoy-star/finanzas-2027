@@ -90,6 +90,7 @@ export function cleanTx(d) {
   if (!tx.categoria) throw new Error('Falta la categoría');
   if (!(tx.cantidad > 0)) throw new Error('La cantidad debe ser mayor a 0');
   if (!tx.concepto) tx.concepto = tx.categoria;
+  if ('persona' in d) tx.persona = d.persona === 'ella' ? 'ella' : d.persona === 'el' ? 'el' : ''; // de quién es un gusto
   if ('cuentaId' in d) tx.cuentaId = d.cuentaId ? String(d.cuentaId) : ''; // con qué se pagó (opcional)
   return tx;
 }
