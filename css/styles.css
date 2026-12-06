@@ -480,3 +480,4 @@ button, .chip, .li, .grp, .card[data-act] { transition: transform .16s cubic-bez
 .pend-head > .gico svg { stroke: currentColor; }
 .mini { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; margin-right: 8px; vertical-align: -5px; color: var(--g); background: color-mix(in srgb, var(--g) 14%, var(--card)); font-style: normal; }
 .mini svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.load-err { text-align: center; } .load-err .btn { margin: 6px 4px 0; }

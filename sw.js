@@ -1,6 +1,6 @@
 // Service worker: la app abre al instante (incluso sin conexión).
 // Al publicar una versión nueva, cambia el número de CACHE.
-const CACHE = 'finanzas-v13';
+const CACHE = 'finanzas-v14';
 const SHELL = ['./', './index.html', './css/styles.css', './js/app.js', './js/store.js', './js/utils.js', './js/config.js',
   './js/vendor/chart.umd.min.js', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
 const CDN = ['www.gstatic.com'];

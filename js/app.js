@@ -110,9 +110,12 @@ function yearForTab() {
 function ensureYear() {
   const y = yearForTab();
   if (y === S.year) return;
-  S.year = y; S.txLoaded = false; S.txs = [];
+  S.year = y; S.txLoaded = false; S.txs = []; S.loadErr = null; S.slow = false;
   unsubTx?.();
-  unsubTx = store.watchRange(`${y - 1}-12-24`, `${y + 1}-01-07`, (txs) => { S.txs = txs.filter((t) => !isAhorro(t.categoria)); S.txLoaded = true; render(); }, fail);
+  unsubTx = store.watchRange(`${y - 1}-12-24`, `${y + 1}-01-07`, (txs) => { S.txs = txs.filter((t) => !isAhorro(t.categoria)); S.txLoaded = true; S.loadErr = null; render(); },
+    (e) => { S.loadErr = e; fail(e); render(); });
+  clearTimeout(ensureYear.t);
+  ensureYear.t = setTimeout(() => { if (!S.txLoaded) { S.slow = true; render(); } }, 10000);
 }
 
 // ------------------------------------------------------------------ hoja inferior (modal)
@@ -323,7 +326,19 @@ function catRow(c, real) {
   </button>`;
 }
 
-const loadingHTML = '<div class="loading"><span class="spin"></span>Cargando…</div>';
+const loadingBase = '<div class="loading"><span class="spin"></span>Cargando…</div>';
+// Si no carga, en lugar de girar para siempre explica qué pasa y deja reintentar.
+function loadingView() {
+  const e = S.loadErr;
+  if (!e && !S.slow) return loadingBase;
+  const msg = e?.code === 'permission-denied' ? 'Firebase no dejó leer los datos con esta cuenta. Revisen que las reglas de Firestore estén publicadas y que este correo esté en la lista.'
+    : e ? `No se pudieron cargar los datos: ${esc(e.message || String(e))}`
+    : navigator.onLine ? 'Está tardando más de lo normal en conectar con la base de datos.' : 'No hay conexión a internet.';
+  return `<div class="empty-state load-err"><h3>${e ? 'No se pudo cargar' : 'Sigue cargando…'}</h3><p>${msg}</p>
+    <button class="btn primary" data-act="reload">Reintentar</button>
+    <button class="btn" data-act="hardreload">Borrar caché y reintentar</button>
+    <p class="hint">${esc(S.user?.email || '')}${e?.code ? ` · ${esc(e.code)}` : ''}</p></div>`;
+}
 
 // ------------------------------------------------------------------ vistas
 function render() {
@@ -423,7 +438,7 @@ function renderInicio() {
   const r = periodRange(), today = U.todayISO();
   const isCurrent = today >= r.from && today <= r.to, isPast = r.to < today;
   const head = periodHead();
-  if (!S.txLoaded) { view.innerHTML = head + loadingHTML; return; }
+  if (!S.txLoaded) { view.innerHTML = head + loadingView(); return; }
   if (!S.cats.length && !S.txs.length) {
     view.innerHTML = head + `<div class="empty-state"><h3>¡Bienvenidos!</h3><p>Crea sus categorías de gasto con su meta mensual.</p>
       <button class="btn primary" data-act="goto" data-v="ajustes">Configurar categorías</button></div>`;
@@ -617,7 +632,7 @@ function renderHistorial() {
 }
 function updateHistList() {
   const box = $('#histList'); if (!box) return;
-  if (!S.txLoaded || !S.movLoaded) { box.innerHTML = loadingHTML; $('#histTotals').innerHTML = ''; return; }
+  if (!S.txLoaded || !S.movLoaded) { box.innerHTML = loadingView(); $('#histTotals').innerHTML = ''; return; }
   const list = histItems(), tipo = S.hist.tipo;
   const gas = list.filter((i) => i.k === 'gasto'), ing = list.filter((i) => i.k === 'ingreso'), tr = list.filter((i) => i.k === 'transf');
   const totG = (arr) => sum(arr, (i) => i.t.cantidad), totI = (arr) => sum(arr, (i) => i.m.monto);
@@ -640,7 +655,7 @@ function updateHistList() {
 async function renderAnio() {
   const y = S.graf.year;
   const head = periodHead();
-  if (!S.txLoaded) { view.innerHTML = head + loadingHTML; return; }
+  if (!S.txLoaded) { view.innerHTML = head + loadingView(); return; }
   const txs = S.txs.filter((t) => t.fecha.startsWith(y + '-'));
   const G = { casa: Array(12).fill(0), personal: Array(12).fill(0) };
   txs.forEach((t) => { G[grupoTx(t)][+t.fecha.slice(5, 7) - 1] += t.cantidad; });
@@ -1033,7 +1048,7 @@ function grpHead(key, titulo, n, sub, amt, pill = '') {
 const grpBloque = (key, head, body) => `<div class="grp-wrap">${head}${S.open.has(key) ? `<div class="grp-body" data-open="${key}">${body}</div>` : ''}</div>`;
 
 function renderCuentas() {
-  if (!ctaReady()) { view.innerHTML = loadingHTML; return; }
+  if (!ctaReady()) { view.innerHTML = loadingView(); return; }
   const efs = efectos();
   const saldo = new Map(S.cuentas.map((c) => [c.id, saldoDe(c, efs)]));
   const tarjetas = new Map(S.cuentas.filter((c) => c.tipo === 'credito').map((c) => [c.id, estadoTarjeta(c, efs)]));
@@ -1742,6 +1757,13 @@ function handleAct(el) {
     case 'editmeta': { const m = S.metas.find((x) => x.id === v); if (m) openMetaForm(m); break; }
     case 'discreto': toggleDiscreto(); break;
     case 'tuto': tuto(0); break;
+    case 'reload': location.reload(); break;
+    case 'hardreload': (async () => {
+      try { (await navigator.serviceWorker?.getRegistrations?.() || []).forEach((r) => r.unregister()); } catch {}
+      try { (await caches.keys()).forEach((k) => caches.delete(k)); } catch {}
+      try { (await indexedDB.databases?.() || []).filter((d) => /firestore/i.test(d.name)).forEach((d) => indexedDB.deleteDatabase(d.name)); } catch {}
+      setTimeout(() => location.reload(), 400);
+    })(); break;
     case 'newdeuda': openDeudaForm(); break;
     case 'saldar': saldar(); break;
     case 'opengrp': S.open.add(v); setPref('open', [...S.open]); S.justOpen = v; goTab('cuentas'); setTimeout(() => view.querySelector(`[data-v="${v}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 120); break;
