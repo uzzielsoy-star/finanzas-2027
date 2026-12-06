@@ -23,11 +23,11 @@ const S = {
   hist: { year: now.getFullYear(), month: now.getMonth(), q: '', cats: new Set(), tipo: 'todo' },
   graf: { year: now.getFullYear(), donutMonth: -1 },
   cuentas: [], movs: [], ctaTxs: [], ctaLoaded: false, movLoaded: false, ctaTxsLoaded: false,
-  recs: [], recLoaded: false, metas: [], metaLoaded: false, deudas: [],
+  recs: [], recLoaded: false, metas: [], metaLoaded: false, deudas: [], plan: null,
   persona: pref('persona', 'todos'), yo: pref('yo', ''), open: new Set(pref('open', [])), pendOpen: false, discreto: pref('discreto', false),
 };
 let store, unsubTx = null, unsubCat = null, unsubCie = null, charts = [], pendingImport = null, importKind = null;
-let unsubCta = null, unsubMov = null, unsubCtaTx = null, ctaSince = null, unsubRec = null, unsubMet = null, unsubDeu = null;
+let unsubCta = null, unsubMov = null, unsubCtaTx = null, ctaSince = null, unsubRec = null, unsubMet = null, unsubDeu = null, unsubPlan = null;
 
 // Modo discreto: oculta todos los montos de la app.
 // Tema: automático (como el celular), claro u oscuro. Cada dispositivo recuerda el suyo.
@@ -141,6 +141,133 @@ addEventListener('popstate', () => closeSheet(true));
 sheetBody.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); e.target.blur(); }
 });
+
+// ---- Plan de aportaciones: cuánto pone cada quien a la casa, al ahorro mutuo y a su ahorro personal.
+const RUBROS = { casa: 'Casa', mutuo: 'Ahorro mutuo', personal: 'Su ahorro personal', gustos: 'Gustos' };
+const planPct = (p) => (S.plan ? (p === 'el' ? S.plan.pctEl : 100 - S.plan.pctEl) / 100 : 0);
+const planMes = (p, r) => U.round2((Number(S.plan?.[r]) || 0) * planPct(p));
+const planSem = (p, r) => U.round2(planMes(p, r) * 12 / 52);
+const planDest = (p, r) => (r === 'casa' ? S.plan?.ctaCasa : r === 'mutuo' ? S.plan?.ctaMutuo : r === 'personal' ? S.plan?.[p === 'el' ? 'ctaPerEl' : 'ctaPerElla'] : '');
+// Lo aportado en el mes: transferencias desde cuentas de esa persona al destino; en la casa, también
+// lo que pagó de gastos de la casa con sus propias cuentas (así cuentan los vales y el súper que alguien pagó).
+function aportado(p, key) {
+  const en = (f) => f?.startsWith(key + '-'), mia = (id) => ctaById(id)?.titular === p;
+  const trf = (dest) => (dest ? sum(S.movs.filter((m) => m.tipo === 'transferencia' && en(m.fecha) && m.aId === dest && mia(m.deId) && m.deId !== dest), (m) => m.monto) : 0);
+  const casaGastos = sum(S.txs.concat(S.ctaTxs).filter((t, i, arr) => arr.findIndex((x) => x.id === t.id) === i)
+    .filter((t) => en(t.fecha) && grupoTx(t) === 'casa' && t.cuentaId && t.cuentaId !== S.plan?.ctaCasa && mia(t.cuentaId)), (t) => t.cantidad);
+  return { casa: U.round2(trf(S.plan?.ctaCasa) + casaGastos), mutuo: U.round2(trf(S.plan?.ctaMutuo)), personal: U.round2(trf(planDest(p, 'personal'))) };
+}
+const RUBROS_AP = ['casa', 'mutuo', 'personal'];
+function planAvance(p, key = monthKey(new Date())) {
+  const ap = aportado(p, key), meta = Object.fromEntries(RUBROS_AP.map((r) => [r, planMes(p, r)]));
+  const tot = sum(RUBROS_AP, (r) => meta[r]), hecho = sum(RUBROS_AP, (r) => Math.min(ap[r], meta[r]));
+  return { ap, meta, pct: tot ? Math.round((hecho / tot) * 100) : 0, falta: U.round2(sum(RUBROS_AP, (r) => Math.max(0, meta[r] - ap[r]))) };
+}
+function planBloque() {
+  if (!S.plan) {
+    return grpBloque('plan', grpHead('plan', 'Plan de aportaciones', null, 'Cuánto pone cada quien a la casa y a los ahorros', null),
+      `<p class="hint">Pongan sus montos mensuales (casa, ahorro mutuo, ahorro personal y gustos) y qué porcentaje aporta cada quien. La app les dice cuánto le toca a cada uno por semana y por mes, y lleva la cuenta de lo que ya aportaron.</p>
+       <button class="btn primary block" data-act="plan">Armar el plan</button>`);
+  }
+  const key = monthKey(new Date()), av = { el: planAvance('el', key), ella: planAvance('ella', key) };
+  const persona_ = (p) => {
+    const a = av[p];
+    const fila = (r) => {
+      const meta = a.meta[r], v = a.ap[r], falta = U.round2(Math.max(0, meta - v)), dest = planDest(p, r);
+      return `<div class="plan-row"><div class="rc-row"><span>${RUBROS[r]}</span><b>${money(v)}<small> / ${money(meta)}</small></b></div>
+        <div class="bar"><i class="${v >= meta ? 'good' : ''}" style="width:${pct(v, meta)}%"></i></div>
+        <div class="plan-sub">${v >= meta ? '<span class="good">✓ Cumplido</span>' : `Faltan ${money(falta)} · ${money(planSem(p, r))}/sem`}
+          ${falta > 0 && dest ? `<button class="link" data-act="aportar" data-v="${p}:${r}">Aportar</button>` : ''}</div></div>`;
+    };
+    return `<div class="plan-p"><div class="plan-h"><span class="rc-av sm">${esc(persona(p)[0])}</span><b>${esc(persona(p))}</b><span class="muted">${p === 'el' ? S.plan.pctEl : 100 - S.plan.pctEl}%</span><span class="plan-pct ${a.pct >= 100 ? 'good' : ''}">${a.pct}%</span></div>
+      ${RUBROS_AP.map(fila).join('')}
+      <p class="hint">Para gustos le tocan ${money(planMes(p, 'gustos'))}/mes (${money(planSem(p, 'gustos'))}/sem).</p></div>`;
+  };
+  return grpBloque('plan', grpHead('plan', `Plan de ${U.MESES[new Date().getMonth()].toLowerCase()}`, null,
+      `${esc(persona('el'))} ${av.el.pct}% · ${esc(persona('ella'))} ${av.ella.pct}%`, null),
+    `${persona_('el')}${persona_('ella')}
+     <p class="hint">Cuenta lo que cada quien transfiere a esas cuentas y, en la casa, también los gastos de la casa que pagó con sus propias cuentas (por ejemplo, el súper con vales).</p>
+     <button class="btn block" data-act="plan">Editar el plan</button>`);
+}
+function aportar(v) {
+  const [p, r] = v.split(':'), a = planAvance(p), falta = U.round2(Math.max(0, a.meta[r] - a.ap[r]));
+  openMovForm('transferencia', { monto: falta, deId: primeraDebito(p)?.id || '', aId: planDest(p, r),
+    concepto: r === 'casa' ? 'Aporte a la casa' : r === 'mutuo' ? 'Al ahorro mutuo' : 'Al ahorro personal' });
+}
+function openPlanForm() {
+  const P = S.plan || { casa: '', mutuo: '', personal: '', gustos: '', pctEl: 65, extraMutuo: 25, extraPersonal: 30 };
+  let pctEl = P.pctEl ?? 65, ctaCasa = P.ctaCasa || '', ctaMutuo = P.ctaMutuo || '', ctaPerEl = P.ctaPerEl || '', ctaPerElla = P.ctaPerElla || '';
+  const noCred = (c) => c.tipo !== 'credito', aho = (t) => (c) => c.tipo === 'ahorro' && (!t || c.titular === t || c.titular === 'ambos');
+  if (!ctaMutuo) ctaMutuo = S.cuentas.find((c) => c.tipo === 'ahorro' && c.titular === 'ambos')?.id || '';
+  if (!ctaPerEl) ctaPerEl = S.cuentas.find((c) => c.tipo === 'ahorro' && c.titular === 'el')?.id || '';
+  if (!ctaPerElla) ctaPerElla = S.cuentas.find((c) => c.tipo === 'ahorro' && c.titular === 'ella')?.id || '';
+  if (!ctaCasa) ctaCasa = S.cuentas.find((c) => c.tipo !== 'credito' && c.tipo !== 'ahorro' && c.titular === 'ambos')?.id || '';
+  const inp = (n, l) => `<label class="field"><span>${l}</span><input name="${n}" inputmode="decimal" value="${P[n] ?? ''}" placeholder="0"></label>`;
+  openSheet(`<h2>Plan de aportaciones</h2>
+    <form id="planf" autocomplete="off" novalidate>
+      <div class="field-label">Montos al mes (de los dos juntos)</div>
+      <div class="row2">${inp('casa', 'Casa')}${inp('mutuo', 'Ahorro mutuo')}</div>
+      <div class="row2">${inp('personal', 'Ahorros personales')}${inp('gustos', 'Gustos')}</div>
+      <div class="field-label sp">¿Cuánto pone cada quien?</div>
+      <div class="pct-row"><span>${esc(persona('el'))} <b id="pEl">${pctEl}%</b></span><input type="range" min="0" max="100" step="1" id="pctR" value="${pctEl}" aria-label="Porcentaje de ${esc(persona('el'))}"><span><b id="pElla">${100 - pctEl}%</b> ${esc(persona('ella'))}</span></div>
+      <div id="planTabla"></div>
+      <div class="field-label sp">¿A qué cuenta va cada aportación?</div>
+      <div class="muted sm">Casa</div>${ctaChips('pcCasa', ctaCasa, { filter: noCred })}
+      <div class="muted sm">Ahorro mutuo</div>${ctaChips('pcMutuo', ctaMutuo, { filter: aho('') })}
+      <div class="muted sm">Ahorro de ${esc(persona('el'))}</div>${ctaChips('pcEl', ctaPerEl, { filter: aho('el') })}
+      <div class="muted sm">Ahorro de ${esc(persona('ella'))}</div>${ctaChips('pcElla', ctaPerElla, { filter: aho('ella') })}
+      <div class="field-label sp">Ingresos extra (galletas, ventas, bonos)</div>
+      <div class="row2"><label class="field"><span>% al ahorro mutuo</span><input name="extraMutuo" inputmode="decimal" value="${P.extraMutuo ?? 25}"></label>
+        <label class="field"><span>% a su ahorro personal</span><input name="extraPersonal" inputmode="decimal" value="${P.extraPersonal ?? 30}"></label></div>
+      <p class="hint" id="extraHint"></p>
+      <p class="form-err" id="planErr"></p>
+      <button class="btn primary block" type="submit">Guardar plan</button>
+    </form>`);
+  const f = $('#planf');
+  const tabla = () => {
+    const v = (n) => U.parseAmount(f[n].value) || 0, pe = pctEl / 100;
+    const tot = v('casa') + v('mutuo') + v('personal') + v('gustos');
+    const fila = (r) => `<tr><td>${RUBROS[r].replace('Su ahorro personal', 'Ahorro personal')}</td><td>${money(v(r) * pe)}<small>${money(v(r) * pe * 12 / 52)}/sem</small></td><td>${money(v(r) * (1 - pe))}<small>${money(v(r) * (1 - pe) * 12 / 52)}/sem</small></td></tr>`;
+    $('#planTabla').innerHTML = tot ? `<table class="tbl plan-tbl"><thead><tr><th></th><th>${esc(persona('el'))}</th><th>${esc(persona('ella'))}</th></tr></thead>
+      <tbody>${['casa', 'mutuo', 'personal', 'gustos'].map(fila).join('')}
+      <tr class="tot"><td>Total</td><td>${money(tot * pe)}<small>${money(tot * pe * 12 / 52)}/sem</small></td><td>${money(tot * (1 - pe))}<small>${money(tot * (1 - pe) * 12 / 52)}/sem</small></td></tr></tbody></table>` : '';
+    const em = U.parseAmount(f.extraMutuo.value) || 0, ep = U.parseAmount(f.extraPersonal.value) || 0;
+    $('#extraHint').textContent = em + ep <= 100 ? `De cada extra: ${em}% al mutuo, ${ep}% a su ahorro y ${Math.round((100 - em - ep) * 10) / 10}% libre para gustos.` : 'Los porcentajes suman más de 100.';
+  };
+  $('#pctR').addEventListener('input', (e) => { pctEl = +e.target.value; $('#pEl').textContent = pctEl + '%'; $('#pElla').textContent = (100 - pctEl) + '%'; tabla(); });
+  f.addEventListener('input', tabla); tabla();
+  bindChips($('#pcCasa'), (x) => { ctaCasa = x; }); bindChips($('#pcMutuo'), (x) => { ctaMutuo = x; });
+  bindChips($('#pcEl'), (x) => { ctaPerEl = x; }); bindChips($('#pcElla'), (x) => { ctaPerElla = x; });
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    let data;
+    try { data = U.cleanPlan({ casa: f.casa.value, mutuo: f.mutuo.value, personal: f.personal.value, gustos: f.gustos.value, pctEl, ctaCasa, ctaMutuo, ctaPerEl, ctaPerElla, extraMutuo: f.extraMutuo.value, extraPersonal: f.extraPersonal.value }); }
+    catch (err) { $('#planErr').textContent = err.message; return; }
+    store.savePlan(data).catch(fail); closeSheet(); toast('Plan guardado');
+    S.open.add('plan'); setPref('open', [...S.open]);
+  });
+}
+// Ingreso extra: sugiere repartirlo según el plan y registra las transferencias de un toque.
+function repartirExtra(mov) {
+  const P = S.plan; if (!P) return;
+  const p = mov.persona, m = mov.monto, aM = U.round2(m * P.extraMutuo / 100), aP = U.round2(m * P.extraPersonal / 100), libre = U.round2(m - aM - aP);
+  const dP = planDest(p, 'personal');
+  openSheet(`<h2>¿Qué hacemos con el extra?</h2>
+    <p class="muted">Entraron ${money(m)} a ${esc(ctaById(mov.cuentaId)?.nombre || 'tu cuenta')}. Según su plan:</p>
+    <div class="list">
+      <div class="li static row"><span class="grow"><span class="li-t">Ahorro mutuo · ${P.extraMutuo}%</span><span class="li-s">${esc(ctaById(P.ctaMutuo)?.nombre || 'Sin cuenta elegida')}</span></span><span class="li-amt">${money(aM)}</span></div>
+      <div class="li static row"><span class="grow"><span class="li-t">Tu ahorro personal · ${P.extraPersonal}%</span><span class="li-s">${esc(ctaById(dP)?.nombre || 'Sin cuenta elegida')}</span></span><span class="li-amt">${money(aP)}</span></div>
+      <div class="li static row"><span class="grow"><span class="li-t">Libre para gustos</span><span class="li-s">Se queda en ${esc(ctaById(mov.cuentaId)?.nombre || 'tu cuenta')}</span></span><span class="li-amt good">${money(libre)}</span></div>
+    </div>
+    <button class="btn primary block" id="exReg">Registrar las transferencias</button>
+    <button class="btn block" id="exNo">Ahora no</button>`);
+  $('#exReg').addEventListener('click', () => {
+    const add = (monto, aId, concepto) => { if (monto > 0 && aId && aId !== mov.cuentaId) store.addMov(U.cleanMov({ tipo: 'transferencia', monto, fecha: mov.fecha, deId: mov.cuentaId, aId, concepto })).done.catch(fail); };
+    try { add(aM, P.ctaMutuo, `Extra al ahorro mutuo · ${mov.concepto}`); add(aP, dP, `Extra a mi ahorro · ${mov.concepto}`); } catch (err) { return fail(err); }
+    closeSheet(); setTimeout(confeti, 250); toast('¡Extra repartido!');
+  });
+  $('#exNo').addEventListener('click', () => closeSheet());
+}
 
 // ---- Entre ustedes: lo que uno le debe al otro.
 const otra = (p) => (p === 'el' ? 'ella' : 'el');
@@ -302,6 +429,7 @@ function recapConsejos(R) {
   if (casa && casa.resultado > 0) out.push({ i: '🐷', t: `Sobraron ${money(casa.resultado)} de la casa. Al cerrar el mes, mándenlos al ahorro mutuo antes de que se «pierdan».` });
   if (casa && casa.resultado < 0) out.push({ i: '🧯', t: `A la casa le faltaron ${money(-casa.resultado)}. Si pasa dos meses seguidos, quizá la meta está baja: revísenla en Ajustes.` });
   R.grupos.filter((x) => x.g !== 'casa' && x.resultado < 0).forEach((x) => out.push({ i: '🎁', t: `Los gustos de ${PN(GRUPOS[x.g].p)} se pasaron ${money(-x.resultado)}. Ese extra sale de su ahorro personal, no del mutuo.` }));
+  if (S.plan && ctaReady()) ['el', 'ella'].forEach((p) => { const a = planAvance(p, R.key); if (a.falta >= 1 && a.pct < 90) out.push({ i: '🧾', t: `A ${PN(p)} le faltaron ${money(a.falta)} de sus aportaciones. Programen la transferencia el mismo día que cae la quincena.` }); });
   const dr = deudasResumen();
   if (dr.n) out.push({ i: '🤝', t: `${dr.txt} ${money(Math.abs(dr.n))}. Salden antes de empezar el mes y arrancan en ceros.` });
   const bajo = R.cats.filter((c) => c.prev > 0 && c.prev - c.v > 300 && c.v / c.prev < .75)[0];
@@ -328,6 +456,14 @@ function recapSlides(R) {
   const consejos = recapConsejos(R);
   const pendCierre = GKEYS.some((g) => R.grupos.some((x) => x.g === g) && !S.cierres.has(cierreId(R.key, g)));
   const ahorroTot = U.round2(Math.max(0, R.alAhorro) + R.rend);
+  // Aportaciones del plan en el mes.
+  let aport = null;
+  if (S.plan && ctaReady()) {
+    const av = { el: planAvance('el', R.key), ella: planAvance('ella', R.key) }, ok = av.el.pct >= 95 && av.ella.pct >= 95;
+    aport = { c: '#0e7490', mood: ok ? 'orgullosa' : 'pensando', confeti: ok, di: ok ? '¡Los dos cumplieron su parte!' : 'Así van con su plan',
+      h: ['el', 'ella'].map((p) => `<div class="rc-grp"><div class="rc-row"><span>${esc(persona(p))}</span><b>${av[p].pct}%</b></div>${barra(av[p].pct, 100)}
+        <p class="rc-sub">${av[p].falta >= 1 ? `Le faltaron ${money(av[p].falta)}` : 'Aportó todo lo que le tocaba ✔'} · casa ${money(av[p].ap.casa)} · mutuo ${money(av[p].ap.mutuo)} · personal ${money(av[p].ap.personal)}</p></div>`).join('') };
+  }
   // Entre ustedes: quién pagó por quién en el mes y cómo quedan hoy.
   let entre = null;
   if (S.deudas.length) {
@@ -359,6 +495,7 @@ function recapSlides(R) {
       h: `${ahorroTot > 0 ? `<p class="rc-lbl">Ahorraron</p>${cnt(ahorroTot)}` : R.sobrante > 0 ? `<p class="rc-lbl">Les sobró</p>${cnt(R.sobrante)}` : `<p class="rc-big">El próximo mes lo intentamos 💪</p>`}
         <div class="rc-mini">${R.ingreso ? `<span>Entró<b>${money(R.ingreso)}</b></span>` : ''}${R.alAhorro > 0 ? `<span>Al ahorro<b>${money(R.alAhorro)}</b></span>` : ''}${R.rend > 0 ? `<span>Rendimientos<b>+${money(R.rend)}</b></span>` : ''}${R.pagosTarjeta ? `<span>Pagos de tarjeta<b>${R.pagosTarjeta}</b></span>` : ''}</div>
         ${R.sobrante > 0 && pendCierre ? `<p class="rc-sub">Aún pueden mandar ${money(R.sobrante)} al ahorro al cerrar el mes.</p>` : ''}` },
+    ...(aport ? [aport] : []),
     ...(entre ? [entre] : []),
     { c: '#d97706', mood: 'orgullosa', di: 'Mis consejos para el próximo mes',
       h: consejos.map((x, i) => `<div class="rc-tip" style="--d:${i * 0.18 + 0.25}s"><span>${x.i}</span><p>${esc(x.t)}</p></div>`).join('') },
@@ -788,6 +925,10 @@ function pendItems() {
     });
   }
   pendientes().forEach((p) => items.push({ k: 'fijo', f: p.fechas[0], ...p }));
+  if (S.plan && ctaReady()) {
+    const hoy0 = new Date(), fin = new Date(hoy0.getFullYear(), hoy0.getMonth() + 1, 0).getDate();
+    if (fin - hoy0.getDate() < 7) ['el', 'ella'].forEach((p) => { const a = planAvance(p); if (a.falta >= 1) items.push({ k: 'aporte', f: U.todayISO(), p, ...a }); });
+  }
   const dr = deudasResumen();
   if (dr.n) items.push({ k: 'deuda', f: S.deudas.reduce((m, d) => (d.fecha > m ? d.fecha : m), ''), ...dr });
   const hoy = new Date();
@@ -809,6 +950,7 @@ function pendHTML() {
     fijos.length ? `${fijos.length} por confirmar` : '',
     cier.length ? `cierre de ${U.MESES[+cier[0].key.slice(5) - 1].toLowerCase()}` : '',
     ...items.filter((i) => i.k === 'deuda').map(deudaFrase),
+    items.some((i) => i.k === 'aporte') ? 'aportaciones del mes' : '',
   ].filter(Boolean).join(' · ');
   const urg = pagos.some((i) => i.st.diasPago <= 2);
   const open = S.pendOpen;
@@ -826,6 +968,12 @@ function deudaFrase(i) {
 }
 const mini = (key) => `<i class="mini g-${key}">${ICON[GICO[key]]}</i>`;
 function pendItemHTML(i) {
+  if (i.k === 'aporte') {
+    return `<div class="pend-row">
+      <button class="pend-main" data-act="opengrp" data-v="plan"><b>${mini('plan')}Aportaciones de ${esc(persona(i.p))}</b><span>Lleva ${i.pct}% del mes</span></button>
+      <span class="pend-amt">${money(i.falta)}</span>
+      <span class="pend-btns"><button class="btn sm" data-act="opengrp" data-v="plan">Ver</button></span></div>`;
+  }
   if (i.k === 'deuda') {
     return `<div class="pend-row">
       <button class="pend-main" data-act="opengrp" data-v="deu"><b>${mini('deu')}${esc(S.yo === i.acreedor ? `${persona(i.deudor)} te debe` : S.yo === i.deudor ? `Le debes a ${persona(i.acreedor)}` : i.txt)}</b><span>Entre ustedes</span></button>
@@ -1224,6 +1372,7 @@ ICON.wallet = '<svg viewBox="0 0 24 24"><path d="M17 8V5a1 1 0 0 0-1-1H6a2 2 0 0
 ICON.card = '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h.01M11 15h2"/></svg>';
 ICON.pig = '<svg viewBox="0 0 24 24"><path d="M15 11v.01"/><path d="M16 3v3.8A6.5 6.5 0 0 1 19.3 10H21v4h-1.9a7 7 0 0 1-2.1 2.9V19a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1v-.5a7 7 0 0 1-3 0V19a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-2.1A6.9 6.9 0 0 1 5 7.4L4 7.5A2.5 2.5 0 0 1 4.5 5"/><path d="M10 6h1.5A7 7 0 0 1 16 6"/></svg>';
 ICON.hands = '<svg viewBox="0 0 24 24"><path d="M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6a5 5 0 1 1 7.5 6.6"/><path d="M12 6 8.7 9.3a1 1 0 0 0 0 1.4l.6.5a2.2 2.2 0 0 0 2.9 0l1-1a3.2 3.2 0 0 1 4.2 0l2.3 2.3M12.5 15.5l2 2M15 13l2 2"/></svg>';
+ICON.target = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12l7-7M16 5h3v3"/></svg>';
 ICON.bell = '<svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
 const persona = (k) => PERSONAS?.[k] || { el: 'Él', ella: 'Ella', ambos: 'Compartida' }[k] || '';
 const ctaById = (id) => S.cuentas.find((c) => c.id === id);
@@ -1329,7 +1478,7 @@ function ctaRow(c, saldo, st, rd) {
 // Cuentas agrupadas y plegables: resumen arriba, detalle al tocar.
 const verCta = (c) => S.persona === 'todos' || c.titular === S.persona || c.titular === 'ambos';
 // Cada sección tiene su color e ícono (también en Pendientes).
-const GICO = { deb: 'wallet', cre: 'card', aho: 'pig', deu: 'hands', fij: 'fijo', mes: 'transfer', pend: 'bell' };
+const GICO = { plan: 'target', deb: 'wallet', cre: 'card', aho: 'pig', deu: 'hands', fij: 'fijo', mes: 'transfer', pend: 'bell' };
 const gico = (key) => `<span class="gico g-${key}">${ICON[GICO[key]]}</span>`;
 function grpHead(key, titulo, n, sub, amt, pill = '') {
   const open = S.open.has(key);
@@ -1377,6 +1526,7 @@ function renderCuentas() {
       <p>Agreguen sus cuentas de débito, tarjetas de crédito, efectivo y ahorros con el saldo que ven hoy en el banco. Desde ahí, cada gasto, ingreso y transferencia que registren las mantiene al día.</p>
       <button class="btn primary" data-act="newcta">Agregar la primera cuenta</button></div>`;
   }
+  if (ctaReady()) grupos.push(planBloque());
   grupos.push(deudasBloque());
   // Fijos
   const act = S.recs.filter((r) => r.activo !== false);
@@ -1574,7 +1724,7 @@ function openMovForm(tipo, preset = {}, mov = null) {
   let per = d.persona || S.yo || 'el', cta = d.cuentaId || (tipo === 'ingreso' ? primeraDebito(per)?.id || '' : ''), de = d.deId || '', a = d.aId || '';
   if (tipo === 'ingreso' && !editing && cta && !misCta(ctaById(cta) || {})) cta = '';
   const titulo = { ingreso: editing ? 'Editar ingreso' : 'Nuevo ingreso', transferencia: editing ? 'Editar transferencia' : 'Transferencia', ajuste: 'Ajuste de saldo' }[tipo];
-  const sugeridos = { ingreso: ['Quincena', 'Sueldo', 'Aguinaldo', 'Bono', 'Freelance', 'Venta', 'Reembolso'],
+  const sugeridos = { ingreso: ['Quincena', 'Sueldo', 'Vales de despensa', 'Venta de galletas', 'Aguinaldo', 'Bono', 'Freelance', 'Reembolso'],
     transferencia: ['Pago de tarjeta', 'Retiro de efectivo', 'Al ahorro mutuo', 'Al ahorro personal', 'Entre cuentas'], ajuste: ['Ajuste de saldo'] }[tipo];
   const nuevo = !editing && !preset.onCreate && !preset.aId && tipo !== 'ajuste';
   openSheet(`<h2>${titulo}</h2>
@@ -1585,6 +1735,7 @@ function openMovForm(tipo, preset = {}, mov = null) {
       ${tipo === 'transferencia'
         ? `<div class="field-label">Sale de</div>${ctaChips('deChips', de)}<div class="field-label">Entra a</div>${ctaChips('aChips', a)}`
         : `<div class="field-label">${tipo === 'ingreso' ? '¿A qué cuenta entró?' : 'Cuenta'}</div>${ctaChips('ctaChips', cta, tipo === 'ingreso' && !editing ? { filter: (c) => c.tipo !== 'credito' && (misCta(c) || c.id === cta) } : {})}`}
+      ${tipo === 'ingreso' ? `<label class="check"><input type="checkbox" name="extra" ${d.extra ? 'checked' : ''}> Es un ingreso extra (galletas, ventas, bonos)</label>` : ''}
       <label class="field"><span>Concepto</span><input name="concepto" list="dlMov" value="${esc(d.concepto || '')}" placeholder="${esc(sugeridos[0])}"></label>
       <datalist id="dlMov">${sugeridos.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
       <div class="row2">
@@ -1609,7 +1760,7 @@ function openMovForm(tipo, preset = {}, mov = null) {
   f.addEventListener('submit', (e) => {
     e.preventDefault();
     let data;
-    try { data = U.cleanMov({ tipo, monto: f.monto.value, fecha: f.fecha.value, concepto: f.concepto.value, notas: f.notas.value, cuentaId: cta, deId: de, aId: a, persona: per }); }
+    try { data = U.cleanMov({ tipo, monto: f.monto.value, fecha: f.fecha.value, concepto: f.concepto.value, notas: f.notas.value, cuentaId: cta, deId: de, aId: a, persona: per, extra: f.extra?.checked }); }
     catch (err) { $('#movErr').textContent = err.message; return; }
     closeSheet();
     if (editing) { store.updateMov(mov.id, data).catch(fail); toast('Movimiento actualizado'); return; }
@@ -1617,6 +1768,7 @@ function openMovForm(tipo, preset = {}, mov = null) {
     preset.onCreate?.();
     const dest = tipo === 'transferencia' && ctaById(data.aId);
     if (dest && (dest.tipo === 'credito' || dest.tipo === 'ahorro')) setTimeout(confeti, 250);
+    if (tipo === 'ingreso' && data.extra && S.plan) { setTimeout(() => repartirExtra(data), 380); return; }
     toast(tipo === 'ingreso' ? `Ingreso de ${money(data.monto)} registrado` : tipo === 'transferencia' ? `Transferencia de ${money(data.monto)} registrada` : 'Saldo ajustado');
   });
   $('#delMov')?.addEventListener('click', (e) => armConfirm(e.currentTarget, '¿Seguro? Toca otra vez', () => {
@@ -2062,6 +2214,8 @@ function handleAct(el) {
     })(); break;
     case 'newdeuda': openDeudaForm(); break;
     case 'saldar': saldar(); break;
+    case 'plan': openPlanForm(); break;
+    case 'aportar': aportar(v); break;
     case 'opengrp': S.open.add(v); setPref('open', [...S.open]); S.justOpen = v; goTab('cuentas'); setTimeout(() => view.querySelector(`[data-v="${v}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 120); break;
     case 'deuedit': { const d = S.deudas.find((x) => x.id === v); if (d) openDeudaForm(d); break; }
     case 'tema': setPref('tema', v); aplicarTema(); render(); break;
@@ -2136,7 +2290,7 @@ async function boot() {
     S.yoAuto = !!porCorreo; if (porCorreo) S.yo = porCorreo;
     if (!user) {
       unsubTx?.(); unsubCat?.(); unsubCie?.(); unsubTx = unsubCat = unsubCie = null; S.cierres = new Map(); S.cierresLoaded = false;
-      unsubCta?.(); unsubMov?.(); unsubCtaTx?.(); unsubRec?.(); unsubMet?.(); unsubDeu?.(); unsubCta = unsubMov = unsubCtaTx = unsubRec = unsubMet = unsubDeu = null; ctaSince = null;
+      unsubCta?.(); unsubMov?.(); unsubCtaTx?.(); unsubRec?.(); unsubMet?.(); unsubDeu?.(); unsubPlan?.(); unsubCta = unsubMov = unsubCtaTx = unsubRec = unsubMet = unsubDeu = unsubPlan = null; ctaSince = null;
       Object.assign(S, { cuentas: [], movs: [], ctaTxs: [], ctaLoaded: false, movLoaded: false, ctaTxsLoaded: false, recs: [], recLoaded: false, metas: [], metaLoaded: false, deudas: [] });
       S.year = null; S.txs = []; S.cats = [];
       renderLogin(); return;
@@ -2150,6 +2304,7 @@ async function boot() {
     unsubRec?.(); unsubRec = store.watchRecurrentes((rs) => { S.recs = rs; S.recLoaded = true; procesarFijos(); render(); }, fail);
     unsubMet?.(); unsubMet = store.watchMetas((ms) => { S.metas = ms; S.metaLoaded = true; render(); }, fail);
     unsubDeu?.(); unsubDeu = store.watchDeudas((ds) => { S.deudas = ds; render(); }, fail);
+    unsubPlan?.(); unsubPlan = store.watchPlan((p) => { S.plan = p && (p.casa || p.mutuo || p.personal || p.gustos) ? p : null; render(); }, fail);
     S.year = null; ensureYear(); render();
     recapAuto();
   });

@@ -184,7 +184,7 @@ export function cleanMov(m) {
   } else {
     out.cuentaId = String(m.cuentaId || '');
     if (!out.cuentaId) throw new Error('Elige la cuenta');
-    if (tipo === 'ingreso') { out.persona = m.persona === 'ella' ? 'ella' : 'el'; if (!out.concepto) out.concepto = 'Ingreso'; }
+    if (tipo === 'ingreso') { out.persona = m.persona === 'ella' ? 'ella' : 'el'; if (!out.concepto) out.concepto = 'Ingreso'; if (m.extra) out.extra = true; }
     else if (!out.concepto) out.concepto = 'Ajuste de saldo';
   }
   return out;
@@ -296,5 +296,19 @@ export function cleanDeuda(d) {
   if (!(out.monto > 0)) throw new Error('El monto debe ser mayor a 0');
   if (!out.fecha) throw new Error('Fecha inválida');
   if (!out.concepto) out.concepto = out.tipo === 'pago' ? 'Pago' : 'Préstamo';
+  return out;
+}
+
+// ---- Plan de aportaciones: montos mensuales de la pareja y qué % pone cada quien.
+export function cleanPlan(p = {}) {
+  const n = (x) => round2(Math.max(0, parseAmount(x) || 0));
+  const pc = (x, def) => { const v = Number(x); return Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v * 10) / 10)) : def; };
+  const out = {
+    casa: n(p.casa), mutuo: n(p.mutuo), personal: n(p.personal), gustos: n(p.gustos),
+    pctEl: pc(p.pctEl, 65),
+    ctaCasa: String(p.ctaCasa || ''), ctaMutuo: String(p.ctaMutuo || ''), ctaPerEl: String(p.ctaPerEl || ''), ctaPerElla: String(p.ctaPerElla || ''),
+    extraMutuo: pc(p.extraMutuo, 25), extraPersonal: pc(p.extraPersonal, 30),
+  };
+  if (out.extraMutuo + out.extraPersonal > 100) throw new Error('Los % del ingreso extra suman más de 100');
   return out;
 }

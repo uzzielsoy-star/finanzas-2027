@@ -1,6 +1,6 @@
 // Capa de datos. Misma interfaz para Firebase (real) y modo demo (localStorage).
 import { FIREBASE_CONFIG } from './config.js';
-import { newTxId, cleanTx, norm, round2, toISO, addDays, parseISO, cleanCuenta, cleanMov, fechaDia, pagoTras, cleanRec, ocurrencias, itemDeFijo, diasEntre, cleanMeta, cleanDeuda } from './utils.js';
+import { newTxId, cleanTx, norm, round2, toISO, addDays, parseISO, cleanCuenta, cleanMov, fechaDia, pagoTras, cleanRec, ocurrencias, itemDeFijo, diasEntre, cleanMeta, cleanDeuda, cleanPlan } from './utils.js';
 
 export const isDemo = !FIREBASE_CONFIG?.apiKey || FIREBASE_CONFIG.apiKey.startsWith('TU_');
 
@@ -45,6 +45,7 @@ async function firebaseStore() {
   const REC = F.collection(db, 'recurrentes');
   const MET = F.collection(db, 'metas');
   const DEU = F.collection(db, 'deudas');
+  const PLAN = F.doc(db, 'config', 'plan');
   const who = () => auth.currentUser?.email || '';
   const mapDocs = (snap) => snap.docs.map((d) => ({ ...d.data(), id: d.id }));
 
@@ -113,6 +114,9 @@ async function firebaseStore() {
       return F.addDoc(DEU, { ...data, por: who(), creado: F.serverTimestamp() });
     },
     deleteDeuda(id) { return F.deleteDoc(F.doc(DEU, id)); },
+    // Plan de aportaciones (un solo documento compartido)
+    watchPlan(cb, onErr) { return F.onSnapshot(PLAN, (s) => cb(s.exists() ? s.data() : null), onErr); },
+    savePlan(p) { return F.setDoc(PLAN, { ...cleanPlan(p), por: who(), actualizado: F.serverTimestamp() }); },
 
     // Ingresos y gastos fijos
     watchRecurrentes(cb, onErr) { return F.onSnapshot(REC, (s) => cb(mapDocs(s)), onErr); },
@@ -170,23 +174,24 @@ async function firebaseStore() {
 
 // ---------------------------------------------------------------- Demo
 function demoStore() {
-  const K_TX = 'gp_demo_tx', K_CAT = 'gp_demo_cat', K_CIE = 'gp_demo_cie', K_CTA = 'gp_demo_cta', K_MOV = 'gp_demo_mov', K_REC = 'gp_demo_rec', K_MET = 'gp_demo_met', K_DEU = 'gp_demo_deu';
-  const DEMO_VER = '8'; // si cambian los datos de ejemplo, se vuelven a generar
+  const K_TX = 'gp_demo_tx', K_CAT = 'gp_demo_cat', K_CIE = 'gp_demo_cie', K_CTA = 'gp_demo_cta', K_MOV = 'gp_demo_mov', K_REC = 'gp_demo_rec', K_MET = 'gp_demo_met', K_DEU = 'gp_demo_deu', K_PLAN = 'gp_demo_plan';
+  const DEMO_VER = '9'; // si cambian los datos de ejemplo, se vuelven a generar
   try {
     if (localStorage.getItem('gp_demo_ver') !== DEMO_VER) {
-      [K_TX, K_CAT, K_CIE, K_CTA, K_MOV, K_REC, K_MET, K_DEU].forEach((k) => localStorage.removeItem(k));
+      [K_TX, K_CAT, K_CIE, K_CTA, K_MOV, K_REC, K_MET, K_DEU, K_PLAN].forEach((k) => localStorage.removeItem(k));
       localStorage.setItem('gp_demo_ver', DEMO_VER);
     }
   } catch {}
   const load = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
   let txs = load(K_TX), cats = load(K_CAT), cies = load(K_CIE) || [], ctas = load(K_CTA), movs = load(K_MOV) || [], recs = load(K_REC) || [], metas = load(K_MET) || [], deus = load(K_DEU) || seedDeudas();
+  let plan = load(K_PLAN);
   if (!cats || !txs) seed();
-  const txL = new Set(), catL = new Set(), cieL = new Set(), ctaL = new Set(), movL = new Set(), recL = new Set(), metL = new Set(), deuL = new Set();
+  const txL = new Set(), catL = new Set(), cieL = new Set(), ctaL = new Set(), movL = new Set(), recL = new Set(), metL = new Set(), deuL = new Set(), planL = new Set();
   const save = () => {
-    try { [[K_TX, txs], [K_CAT, cats], [K_CIE, cies], [K_CTA, ctas], [K_MOV, movs], [K_REC, recs], [K_MET, metas], [K_DEU, deus]].forEach(([k, v]) => localStorage.setItem(k, JSON.stringify(v))); } catch {}
+    try { [[K_TX, txs], [K_CAT, cats], [K_CIE, cies], [K_CTA, ctas], [K_MOV, movs], [K_REC, recs], [K_MET, metas], [K_DEU, deus], [K_PLAN, plan]].forEach(([k, v]) => localStorage.setItem(k, JSON.stringify(v))); } catch {}
   };
-  const emit = () => { save(); [txL, catL, cieL, ctaL, movL, recL, metL, deuL].forEach((set) => set.forEach((f) => f())); };
-  if (!ctas) { ({ cuentas: ctas, movs, recs, metas } = seedCuentas(txs)); save(); }
+  const emit = () => { save(); [txL, catL, cieL, ctaL, movL, recL, metL, deuL, planL].forEach((set) => set.forEach((f) => f())); };
+  if (!ctas) { ({ cuentas: ctas, movs, recs, metas } = seedCuentas(txs)); if (!plan) plan = SEED_PLAN; save(); }
 
   function seed() {
     let id = 0;
@@ -292,6 +297,8 @@ function demoStore() {
       emit();
     },
     async deleteDeuda(id) { deus = deus.filter((d) => d.id !== id); emit(); },
+    watchPlan(cb) { const f = () => cb(plan ? { ...plan } : null); planL.add(f); f(); return () => planL.delete(f); },
+    async savePlan(p) { plan = cleanPlan(p); emit(); },
     watchRecurrentes(cb) { const f = () => cb(recs.map((r) => ({ ...r }))); recL.add(f); f(); return () => recL.delete(f); },
     async saveRecurrente(r) {
       const data = cleanRec(r);
@@ -313,6 +320,7 @@ function demoStore() {
     resetDemo() {
       seed(); cies = [];
       ({ cuentas: ctas, movs, recs, metas } = seedCuentas(txs)); deus = seedDeudas();
+      plan = SEED_PLAN;
       emit();
     },
   };
@@ -334,6 +342,7 @@ function seedCuentas(txs) {
     mk('a6', 'Ahorro mutuo (Cajita Nu)', 'ahorro', 'ambos', 38000, '#d97706', { tasas: [{ desde: ini, tasa: 9.5 }] }),
     mk('a7', 'Ahorro personal Uzziel', 'ahorro', 'el', 14500, '#475569', { tasas: [] }),
     mk('a8', 'Ahorro personal Jacque', 'ahorro', 'ella', 9800, '#be185d', { tasas: [] }),
+    mk('a9', 'Vales', 'debito', 'ella', 600, '#65a30d', { tasas: [] }),
   ];
   // Con qué se pagó cada gasto
   let r = 11; const rnd = () => ((r = (r * 9301 + 49297) % 233280) / 233280);
@@ -342,11 +351,13 @@ function seedCuentas(txs) {
     if (t.fecha < ini || /ahorro/i.test(t.categoria)) return;
     const x = rnd(); let acc = 0;
     t.cuentaId = reparto.find(([, p]) => (acc += p) >= x)?.[0] || 'a1';
+    if (t.categoria === 'Súper' && x < 0.35) t.cuentaId = 'a9'; // parte del súper con vales
   });
   // Ingresos y gastos fijos (los automáticos ya registrados; los "con confirmación" dejan el más reciente pendiente)
   const rec = (id, o) => ({ id, notas: '', activo: true, inicio: ini, diaSemana: 5, diaMes: 1, categoria: '', cuentaId: '', persona: 'el', ...o });
   const recs = [
     rec('sueldo-u', { tipo: 'ingreso', nombre: 'Sueldo', monto: 3900, frecuencia: 'semanal', diaSemana: 5, cuentaId: 'a1', persona: 'el', modo: 'confirmar' }),
+    rec('vales-j', { tipo: 'ingreso', nombre: 'Vales de despensa', monto: 1800, frecuencia: 'mensual', diaMes: 1, cuentaId: 'a9', persona: 'ella', modo: 'auto' }),
     rec('quincena-j', { tipo: 'ingreso', nombre: 'Quincena', monto: 5600, frecuencia: 'quincenal', cuentaId: 'a2', persona: 'ella', modo: 'auto' }),
     rec('netflix', { tipo: 'gasto', nombre: 'Netflix', monto: 299, frecuencia: 'mensual', diaMes: 8, categoria: 'Servicios', cuentaId: 'a4', modo: 'auto' }),
     rec('internet', { tipo: 'gasto', nombre: 'Internet', monto: 549, frecuencia: 'mensual', diaMes: 12, categoria: 'Servicios', cuentaId: 'a1', modo: 'auto' }),
@@ -369,6 +380,8 @@ function seedCuentas(txs) {
       mv({ tipo: 'transferencia', fecha: f, monto: 5000, deId: 'a1', aId: 'a6', concepto: 'Al ahorro mutuo' });
       mv({ tipo: 'transferencia', fecha: f, monto: 3500, deId: 'a2', aId: 'a6', concepto: 'Al ahorro mutuo' });
       mv({ tipo: 'transferencia', fecha: f, monto: 2000, deId: 'a1', aId: 'a7', concepto: 'Al ahorro personal' });
+      mv({ tipo: 'transferencia', fecha: f, monto: 1500, deId: 'a2', aId: 'a8', concepto: 'Al ahorro personal' });
+      mv({ tipo: 'transferencia', fecha: f, monto: 800, deId: 'a2', aId: 'a3', concepto: 'Aporte a la casa' });
     }
     if (dd === 10) mv({ tipo: 'transferencia', fecha: f, monto: 1500, deId: 'a1', aId: 'a3', concepto: 'Retiro de efectivo' });
   }
@@ -414,3 +427,7 @@ function seedDeudas() {
     { id: 'dd4', tipo: 'pago', deudor: 'ella', monto: 400, concepto: 'Le pasé una parte', fecha: f(-1, 28), parte: '', txId: '' },
   ];
 }
+
+// Plan de ejemplo: el de su hoja (ingreso de la pareja repartido 65/35).
+const SEED_PLAN = { casa: 10000, mutuo: 9814, personal: 11776.8, gustos: 7458.64, pctEl: 65,
+  ctaCasa: 'a3', ctaMutuo: 'a6', ctaPerEl: 'a7', ctaPerElla: 'a8', extraMutuo: 25, extraPersonal: 30 };

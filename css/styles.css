@@ -542,3 +542,21 @@ button, .chip, .li, .grp, .card[data-act] { transition: transform .16s cubic-bez
 .rc-saldo { margin-top: 16px; background: rgba(255, 255, 255, .16); border-radius: 18px; padding: 14px; animation: pop .5s .6s both; }
 .rc-saldo span { font-weight: 650; }
 .rc-saldo .rc-num { font-size: 38px; }
+
+/* ---- plan de aportaciones ---- */
+.g-plan { --g: #0e7490; } :root[data-theme=dark] .g-plan { --g: #67e8f9; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .g-plan { --g: #67e8f9; } }
+.plan-p { border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin-bottom: 10px; }
+.plan-h { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.plan-h .plan-pct { margin-left: auto; font-weight: 800; font-size: 18px; }
+.plan-pct.good { color: var(--good); }
+.rc-av.sm { width: 28px; height: 28px; font-size: 13px; background: var(--accent-soft); color: var(--accent); }
+.plan-row { padding: 6px 0; }
+.plan-row .rc-row { font-size: 14px; } .plan-row .rc-row small { color: var(--muted); font-weight: 500; }
+.plan-sub { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+.plan-sub .link { font-size: 13px; padding: 2px 0; }
+.pct-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; font-size: 14px; }
+.pct-row input { width: 100%; accent-color: var(--accent); }
+.plan-tbl { margin-top: 10px; font-size: 13px; } .plan-tbl td small { display: block; color: var(--muted); font-size: 11.5px; }
+.plan-tbl tr.tot td { font-weight: 700; }
+.muted.sm { font-size: 12.5px; margin: 8px 0 2px; }
